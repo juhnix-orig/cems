@@ -88,18 +88,15 @@ int main (int argc, char** argv) {
 	syslog(LOG_INFO, "emsMqtt running as daemon");
     }	
     // try to get shared memory, if it already exists...
- retry:
+    sleep(10);
+
     ShmId = shmget(key, sizeof(ems), 0);
     if (ShmId < 0) {
 	sprintf(message,
 		"%s: could not get shared memory, shmid = %d, error %d, %s. Try %d / 30",
 		DaemonName, ShmId, errno, strerror(errno), tries);
 	LOGERR(message);
-	sleep(10);
-	if (tries++ < 30) // wait for about 5 minutes
-	    goto retry;
-	else
-	    _exit(errno);
+	_exit(errno);
     }
     else {
 	emsPtr = shmat(ShmId, NULL, 0);
@@ -200,17 +197,24 @@ int main (int argc, char** argv) {
 	LOGIT(message);
     } // daemon mode
     else {
-	fprintf(stderr, "%s: running in foreground\n", DaemonName);
+	sid = getpid();
+	emsPtr->mqttPid = sid;
+	fprintf(stderr, "%s: running in foreground with pid %d\n", DaemonName, sid);
     }
 
     // init state check
     LastboilerState = emsPtr->boilerState;
-
+    LOGIT("initialized LastboilerState");
+    
     // initialize mqtt
-    result = mosquitto_lib_init();
-    result = initMosquitto(emsPtr);
+    //result = mosquitto_lib_init();
+    //LOGIT("initialized mosquitto lib");
 
-    sleep(20);  // let decode process decode something...
+    //emsPtr->mosq = mosquitto_new(token.c_str(), true, NULL);
+
+    //result = initMosquitto(emsPtr);
+
+    sleep(5);  // let decode process decode something...
     
     for (;;) {
 	// just to slow down a bit

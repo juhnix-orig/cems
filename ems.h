@@ -15,6 +15,7 @@
 #include <time.h>
 #include <getopt.h>
 #include <string.h>
+#include <stdint.h>
 #include <mosquitto.h>
 #include <libMsbClientC.h>  // in /usr/local/include
 
@@ -43,11 +44,13 @@
 enum varType { CHAR = 0, INT = 1, FLOAT = 2 };
 
 struct _ems_ {
+    int semaRead; // decoder does not write at the moment if true ( !0 )
     int heartbeatDecode;
     int heartbeatSerio;
     int heartbeatDb;
     int heartbeatMqtt;
     int heartbeatMsb;
+    int heartbeatInflux;
     int status;
     int code1;
     int code2;
@@ -91,6 +94,7 @@ struct _ems_ {
     float tempBoiler;
     float tempWater;
     float tempExhaust;
+    float pressure;
     char configFile[MAXNAME];
     char broker[MAXNAME];
     char cert[MAXNAME];

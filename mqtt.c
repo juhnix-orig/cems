@@ -6,7 +6,7 @@
 // $Id: mqtt.c 20 2021-08-08 22:49:19Z juh $
 
 // Disable the warning about declaration shadowing because it affects too 
- // many valid cases. 
+// many valid cases. 
 # pragma GCC diagnostic ignored "-Wshadow"
 
 #include <stdio.h>
@@ -18,9 +18,12 @@
 
 void mosqLogCallback(struct mosquitto *mosq, void *userdata, int level, const char *str);
 
-int initMosquitto(ems *emsPtr) {
+int initMosquitto(ems *emsPtr2) {
     int result, retries, errval, loop;
     char message[1000], error[100];
+
+    sprintf(message, "initMosquitto starting with emsPtr = %p, arg = %p", (void *)emsPtr, (void *)emsPtr2);
+    LOGIT(message);
 
     //initialize mosquitto
     emsPtr->mqttAvail = false;
@@ -29,9 +32,12 @@ int initMosquitto(ems *emsPtr) {
 
     sprintf(message, "emsMqtt-%d", emsPtr->mqttPid);
     emsPtr->mosq = mosquitto_new(message, true, NULL);
+
     if (emsPtr->mosq == NULL)
 	errval = errno;
-    
+    else
+	LOGIT("initialized mosquitto");
+
     if (errval != 0) {
 	switch (errval) {
 	case ENOMEM:
@@ -53,6 +59,7 @@ int initMosquitto(ems *emsPtr) {
 	LOGIT(message);
     }
 
+    mosquitto_threaded_set(emsPtr->mosq, true);
     mosquitto_log_callback_set(emsPtr->mosq, mosqLogCallback);
     
     retries = 0;

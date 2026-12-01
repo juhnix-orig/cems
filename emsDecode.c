@@ -18,12 +18,25 @@ extern int usleep (__useconds_t __useconds);
 long int OpTime = 0;
 long int Starts = 0;
 
+// Unsigned 16-bit, big endian
+static inline uint16_t emsGetU16(const uint8_t *data)
+{
+    return ((uint16_t)data[0] << 8) | data[1];
+}
+
+// Signed 16-bit, big endian
+static inline int16_t emsGetS16(const uint8_t *data)
+{
+    return (int16_t)emsGetU16(data);
+}
+
+
 int main(int argc , char *argv[])
 {
     mqd_t fd;
     char buff[LEN], message[MAXPATH], message2[MAXPATH], queueName[MAXNAME];
     int sterr, i, c, len, result;
-    float temp, temp2, current, nightTemp, dayTemp, holidayTemp;
+    float temp, temp2, current, nightTemp, dayTemp, holidayTemp, pressure;
     int power, intval, setTemp, setWater, year, month, day, hour, minute, second, dst, dayOfWeek;
     long int starts, opTime;
     int status, hcMode, summerThreshold;
@@ -268,9 +281,10 @@ int main(int argc , char *argv[])
 		    case 0xd1:
 			// UBAOutdoorTempMessage
 			// outdoor temp at byte 4/5 [0.1°C]
-			intval = (int)(256 * buff[4] + buff[5]);
-			temp = (float)intval / 10.0;
-			emsPtr->tempOutside = temp;
+			//intval = (int)(256 * buff[4] + buff[5]);
+			//temp = (float)intval / 10.0;
+			//emsPtr->tempOutside = temp;  uint8_t *data
+			emsPtr->tempOutside = emsGetS16((uint8_t *)&buff[4]) / 10.0f;
 			sprintf(message2, " outdoor %2.1f °C", temp);
 			snprintf(message, MAXPATH - strlen(message2),
 				 " from MC110: UBAOutdoorTempMessage, %s", message2);
@@ -290,10 +304,10 @@ int main(int argc , char *argv[])
 			if (Debug)
 			    LOGIT(message);
 			break;
-		    case EMS_TYPE_UBAMonitorFast:
-			// UBAMonitorFast
+		    case EMS_TYPE_UBAMonitorFast: // 0xe4
+			// UBAMonitorFast plus
 			if (buff[3] == 0x0) {
-			    // boiler temp at byte 11/12 [0.1°C], power byte 14 [%], code byte 15
+			    // boiler temp at byte 11/12 [0.1°C], power byte 14 [%], code byte 15, pressure byte 25
 			    emsPtr->setTemperature = (float)buff[10];
 			    intval = (int)(256 * buff[11] + buff[12]);
 			    temp = (float)intval / 10.0;
@@ -305,7 +319,9 @@ int main(int argc , char *argv[])
 			    intval = (int)(256 * buff[23] + buff[24]);
 			    current = (float)intval / 10.0;
 			    emsPtr->current = current;
-			    sprintf(message2, " boiler %2.1f °C, power %d %%, current %2.1f µA", temp, power, current);
+			    pressure = (float)buff[25] / 10.0;
+			    emsPtr->pressure = pressure;
+			    sprintf(message2, " boiler %2.1f °C, power %d %%, current %2.1f µA, pressure %2.1f bar", temp, power, current, pressure);
 			    snprintf(message, MAXPATH - strlen(message2),
 				     " from MC110: UBAMonitorFast, %s", message2);
 			    liveSign = emsPtr->heartbeatDecode % 600; 
