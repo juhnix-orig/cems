@@ -121,16 +121,16 @@ typedef struct _ems_ ems;
 // global vars (yeah, I know ...)
 #ifndef EMSGLOBALS
 #define EMSGLOBALS
-int ShmId;
-int Debug;
-char DaemonName[MAXNAME]; // use this for daemon name
-int Daemon;
-int Line;
-ems *emsPtr;
+int ShmId = 0;
+int Debug = 0;
+char DaemonName[MAXNAME] = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"; // use this for daemon name
+int Daemon = 0;
+int Line = 0;
+ems *emsPtr = NULL;
 #else
 extern int ShmId;
 extern int Debug;
-extern char* DaemonName;
+extern char DaemonName[MAXNAME];
 extern int Daemon;
 extern int Line;
 extern ems *emsPtr;

@@ -207,12 +207,12 @@ int main (int argc, char** argv) {
     LOGIT("initialized LastboilerState");
     
     // initialize mqtt
-    //result = mosquitto_lib_init();
-    //LOGIT("initialized mosquitto lib");
-
-    //emsPtr->mosq = mosquitto_new(token.c_str(), true, NULL);
-
-    //result = initMosquitto(emsPtr);
+    result = mosquitto_lib_init();
+    sprintf(message,"initialized mosquitto lib, result = %d", result);
+    LOGIT(message);
+    result = initMosquitto(emsPtr);
+    sprintf(message,"initialized mosquitto, result = %d", result);
+    LOGIT(message);
 
     sleep(5);  // let decode process decode something...
     

@@ -134,8 +134,12 @@ int main(int argc, char *argv[]) {
             printf("nominal temps, boiler: %02.1f °C, water: %02.1f °C\n",
                    emsPtr->setTemperature, emsPtr->setWaterTemp);
 	    printf("───────────────────────────\n");
-	    printf("boiler: %2.1f °C, water: %2.1f °C, pressure: %2.1f bar, outside: %2.1f °C, inside: %2.1f °C\n",
-		   emsPtr->tempBoiler, emsPtr->tempWater, emsPtr->pressure, emsPtr->tempOutside, emsPtr->tempInside);
+	    if (emsPtr->pressure == 25.5)
+		printf("boiler: %2.1f °C, water: %2.1f °C, pressure: n.A., outside: %2.1f °C, inside: %2.1f °C\n",
+		       emsPtr->tempBoiler, emsPtr->tempWater, emsPtr->tempOutside, emsPtr->tempInside);
+	    else
+		printf("boiler: %2.1f °C, water: %2.1f °C, pressure: %2.1f bar, outside: %2.1f °C, inside: %2.1f °C\n",
+		       emsPtr->tempBoiler, emsPtr->tempWater, emsPtr->pressure, emsPtr->tempOutside, emsPtr->tempInside);
 	    printf("flame current: %2.1f µA, temp exhaust: %2.1f °C, power: %d %%\n",
 		   emsPtr->current, emsPtr->tempExhaust, emsPtr->power);
 	    printf("operation time %ld h %ld m, starts %ld, average op time %.1f\n",

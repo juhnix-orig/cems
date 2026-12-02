@@ -22,9 +22,6 @@ int initMosquitto(ems *emsPtr2) {
     int result, retries, errval, loop;
     char message[1000], error[100];
 
-    sprintf(message, "initMosquitto starting with emsPtr = %p, arg = %p", (void *)emsPtr, (void *)emsPtr2);
-    LOGIT(message);
-
     //initialize mosquitto
     emsPtr->mqttAvail = false;
 
@@ -59,7 +56,6 @@ int initMosquitto(ems *emsPtr2) {
 	LOGIT(message);
     }
 
-    mosquitto_threaded_set(emsPtr->mosq, true);
     mosquitto_log_callback_set(emsPtr->mosq, mosqLogCallback);
     
     retries = 0;

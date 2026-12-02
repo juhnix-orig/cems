@@ -263,8 +263,8 @@ int main(int argc , char *argv[])
 		case 0:
 		    // to ALL
 		    switch (buff[2]) { // ems telegram type
-		    case 0xbf:
-			// UBAErrorMessage
+		    case EMS_TYPE_UBAErrorMessage:
+			// UBAErrorMessage (0xbf)
 			// model type byte 5, err1 byte 9, err2 byte 10, err3 byte 11, errdec byte 12/13
 			emsPtr->model = buff[5];
 			emsPtr->error1 = buff[9];
@@ -278,12 +278,8 @@ int main(int argc , char *argv[])
 				 " from MC110: UBAErrorMessage, %s", message2);
 			LOGERR(message);
 			break;
-		    case 0xd1:
-			// UBAOutdoorTempMessage
-			// outdoor temp at byte 4/5 [0.1°C]
-			//intval = (int)(256 * buff[4] + buff[5]);
-			//temp = (float)intval / 10.0;
-			//emsPtr->tempOutside = temp;  uint8_t *data
+		    case EMS_TYPE_UBAOutdoorTempMessage:
+			// UBAOutdoorTempMessage (0xd1)
 			emsPtr->tempOutside = emsGetS16((uint8_t *)&buff[4]) / 10.0f;
 			sprintf(message2, " outdoor %2.1f °C", temp);
 			snprintf(message, MAXPATH - strlen(message2),
@@ -304,14 +300,12 @@ int main(int argc , char *argv[])
 			if (Debug)
 			    LOGIT(message);
 			break;
-		    case EMS_TYPE_UBAMonitorFast: // 0xe4
-			// UBAMonitorFast plus
+		    case EMS_TYPE_UBAMonitorFast: 
+			// UBAMonitorFast plus (0xe4)
 			if (buff[3] == 0x0) {
 			    // boiler temp at byte 11/12 [0.1°C], power byte 14 [%], code byte 15, pressure byte 25
 			    emsPtr->setTemperature = (float)buff[10];
-			    intval = (int)(256 * buff[11] + buff[12]);
-			    temp = (float)intval / 10.0;
-			    emsPtr->tempBoiler = temp;
+			    emsPtr->tempBoiler = emsGetU16((uint8_t *)&buff[11]) / 10.0f;
 			    power = (int)buff[14];
 			    emsPtr->power = power;
 			    emsPtr->loadingPump = (int)(buff[15] & 0x4); // bit 2
@@ -321,7 +315,9 @@ int main(int argc , char *argv[])
 			    emsPtr->current = current;
 			    pressure = (float)buff[25] / 10.0;
 			    emsPtr->pressure = pressure;
-			    sprintf(message2, " boiler %2.1f °C, power %d %%, current %2.1f µA, pressure %2.1f bar", temp, power, current, pressure);
+			    sprintf(message2,
+				    " boiler %2.1f °C, power %d %%, current %2.1f µA, pressure %2.1f bar",
+				    emsPtr->tempBoiler, power, current, pressure);
 			    snprintf(message, MAXPATH - strlen(message2),
 				     " from MC110: UBAMonitorFast, %s", message2);
 			    liveSign = emsPtr->heartbeatDecode % 600; 
@@ -342,9 +338,12 @@ int main(int argc , char *argv[])
 			    if (Debug)
 				LOGIT(message);
 			}
+			else {
+			    // handle the rest - not as "undecoded"
+			}
 			break;
 		    case EMS_TYPE_UBAMonitorSlow:
-			// UBAMonitorSlow
+			// UBAMonitorSlow (0xe5)
 			// starts at 12/13/14, operating time at 15/16/17, ignition at 4.3,
 			//  pump at 4.5, water pump 4.7, blower 4.2
 			starts = (int)(256*256*buff[12] + 256*buff[13] + buff[14]);
@@ -373,31 +372,29 @@ int main(int argc , char *argv[])
 			    }
 			}
 			emsPtr->status = buff[4];
-			emsPtr->burner = buff[4] & 0x04;
-			emsPtr->blower = buff[4] & 0x02;
+			emsPtr->burner = buff[4] & 0x08;
+			emsPtr->blower = buff[4] & 0x04;
 			emsPtr->circPump = buff[4] & 0x80; // bit 7
 			emsPtr->pump = buff[4] & 0x20; // bit 5
 			sprintf(message2,
-				" starts %ld, op.time %ld h %ld m, status byte %02x, burner %d, circ %d, pump %d",
+				" starts %ld, op.time %ld h %ld m, status byte %02x, burner %d, circ %d, pump %d, fan %d",
 				starts, opTime / 60, opTime % 60,
-				emsPtr->status, emsPtr->burner, emsPtr->circPump, emsPtr->pump);
+				emsPtr->status, emsPtr->burner, emsPtr->circPump, emsPtr->pump, emsPtr->blower);
 			snprintf(message, MAXPATH - strlen(message2), " from MC110: UBAMonitorSlow, %s", message2);
 			if (Debug)
 			    LOGIT(message);
 			break;
 		    case EMS_TYPE_UBAMonitorWater:
-			// UBA Monitor Hot Water
+			// UBA Monitor Hot Water (0xe9)
 			// water temp at byte 5/6 [0.1°C], set value water at byte 4 [°C], loading pump at byte 17.2
-			intval = (int)(256 * buff[5] + buff[6]);
-			temp = (float)intval / 10.0;
-			emsPtr->tempWater = temp;
+			emsPtr->tempWater = emsGetS16((uint8_t *)&buff[5]) / 10.0f;
 			setWater = (int)buff[4];
 			emsPtr->setWaterTemp = (float)setWater;
 			emsPtr->circPump = buff[17] & 0x4; // bit 2
 			emsPtr->circState1 = buff[16];
 			emsPtr->circState2 = buff[17];
 			sprintf(message2, " warm water temp %2.1f °C, set temp is %d °C, circ %s, %02x %02x",
-				temp, setWater, emsPtr->circPump ? "on" : "off", buff[16], buff[17]);
+				emsPtr->tempWater, setWater, emsPtr->circPump ? "on" : "off", buff[16], buff[17]);
 			snprintf(message, MAXPATH - strlen(message2), " from MC110: UBA Monitor Hot Water, %s", message2);
 			if (Debug)
 			    LOGIT(message);
