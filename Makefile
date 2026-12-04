@@ -17,7 +17,7 @@ CMDOBJS = emsCommand.o configure.o parser/parser.a
 MONOBJS = emsMonitor.o itoa.o
 MQTTOBJS = emsMqtt.o configure.o mqtt.o parser/parser.a
 MSBOBJS = emsMsb.o configure.o msb.o parser/parser.a
-SYSTEMDFILES = ems.system
+SYSTEMDFILES = emsDecode.service  emsMqtt.service  emsMsb.service  emsSerio.service  ems.service
 SVNDEV := -D'SVN_REV="$(shell svnversion -n .)"'
 CFLAGS+= $(SVNDEV)
 CFLAGS+=-I /usr/local/include
