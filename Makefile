@@ -17,18 +17,24 @@ CMDOBJS = emsCommand.o configure.o parser/parser.a
 MONOBJS = emsMonitor.o itoa.o
 MQTTOBJS = emsMqtt.o configure.o mqtt.o parser/parser.a
 MSBOBJS = emsMsb.o configure.o msb.o parser/parser.a
-SYSTEMDFILES = emsDecode.service  emsMqtt.service  emsMsb.service  emsSerio.service  ems.service
+INFLUXOBJS = emsInflux.o influxOps.o configure.o parser/parser.a
+SYSTEMDFILES = emsInflux.service  emsDecode.service  emsMqtt.service  emsMsb.service  emsSerio.service  ems.service
 SVNDEV := -D'SVN_REV="$(shell svnversion -n .)"'
 CFLAGS+= $(SVNDEV)
 CFLAGS+=-I /usr/local/include
 BINDIR = /usr/local/bin
 CONFDIR = /usr/local/etc
 DEPS=ems.h
+.DEFAULT_GOAL := all
+CFLAGS += -MMD -MP
+-include $(wildcard *.d)
+
+.PHONY: all clean install install-config install-tools install-systemd install-all tags
 
 %.o: %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-all:	emsSerio emsDecode emsMqtt emsMonitor emsCommand emsMsb emsMonitor
+all:	emsSerio emsDecode emsMqtt emsMonitor emsCommand emsMsb emsInflux
 
 
 emsSerio: $(SEROBJS)
@@ -39,6 +45,9 @@ emsDecode: $(DECODEOBJS)
 
 emsMqtt: $(MQTTOBJS)
 	$(CC) -o $@ $^ $(CFLAGS) $(LDFLAGS) -lmosquitto
+
+emsInflux: $(INFLUXOBJS)
+	$(CC) -o $@ $^ $(CFLAGS) $(LDFLAGS) -lcurl -lm
 
 emsMsb: $(MSBOBJS)
 	$(CC) -o $@ $^ $(CFLAGS) $(LDFLAGS) -lmosquitto
@@ -53,7 +62,7 @@ testmsb: testmsb.c
 	$(CC) -o $@ $^ $(CFLAGS) $(LDFLAGS)
 
 clean:
-	rm *.o emsSerio emsDecode emsMqtt emsMonitor emsCommand emsMsb
+	rm -f *.o *.d emsSerio emsDecode emsMqtt emsMonitor emsCommand emsMsb emsInflux
 
 tags:
 	etags -l c -o TAGS *.c *.h
@@ -61,12 +70,12 @@ tags:
 parser/parser.a:  parser/file.o parser/transform.o parser/parse.o parser/modify.o
 	cd parser && make parser.a
 
-install: emsSerio emsDecode emsMqtt emsCommand emsMsb emsMonitor
-	install $? $(BINDIR)
-	chmod +s $(addprefix $(BINDIR)/,$?)
+install: emsSerio emsDecode emsMqtt emsCommand emsMsb emsMonitor emsInflux
+	install $^ $(BINDIR)
+	chmod +s $(addprefix $(BINDIR)/,$(filter-out emsInflux,$^))
 
 install-config: ems.cfg
-	install $? $(CONFDIR)
+	install -m 0660 $^ $(CONFDIR)
 
 install-tools: emsMonitor
 	install emsMonitor $(BINDIR)
