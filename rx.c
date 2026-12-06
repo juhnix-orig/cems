@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <unistd.h>
 #include <sys/select.h>
@@ -5,6 +6,8 @@
 #include <stdio.h>
 #include <sys/time.h>
 #include <string.h>
+#include <time.h>
+#include <poll.h>
 
 #define EMSGLOBALS
 #include "ems.h"
@@ -12,12 +15,16 @@
 #include "emsSerio.h"
 #include "queue.h"
 #include "tx.h"
+#include "crc.h"
+void release_poll(void);
 
 size_t rx_len;
 uint8_t rx_buf[MAX_PACKET_SIZE];
 enum STATE state = RELEASED;
 uint8_t polled_id, client_id;
-uint8_t read_expected[HDR_LEN];
+uint8_t read_expected[6];
+size_t read_expected_len;
+unsigned read_requested;
 struct timeval got_bus;
 
 int rx_wait() {
@@ -32,28 +39,36 @@ int rx_wait() {
     return(select(FD_SETSIZE, &rfds, NULL, NULL, &tv));
 }
 
-// Read a BREAK from the MASTER_ID.
-int rx_break() {
+/* A BREAK is represented by PARMRK as FF 00 00, not an ACK.
+ * Bound the entire read to 5 ms; stop at the first mismatch. */
+int rx_break(void) {
+    static const uint8_t expected[] = {0xff, 0x00, 0x00};
+    struct timespec start, now;
+    uint8_t bytes[3];
+    size_t n = 0;
     char message[MAXPATH];
-    int ret;
-    uint8_t echo;
-
-    ret = rx_wait();
-    if (ret != 1) {
-        sprintf(message, "select() failed: %i", ret);
-	LOGERR(message);
-        return(-1);
+    if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) return -1;
+    while (n < sizeof expected) {
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) break;
+        int64_t elapsed = (int64_t)(now.tv_sec-start.tv_sec)*1000000000LL
+                        + (now.tv_nsec-start.tv_nsec);
+	int64_t left = 10000000LL - elapsed; // was 5 ms, changed to 10 ms
+        if (left <= 0) break;
+        struct pollfd p = { .fd = port, .events = POLLIN };
+        int rc = poll(&p, 1, (int)((left+999999)/1000000));
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc != 1 || !(p.revents & POLLIN)) break;
+        if (read(port, &bytes[n], 1) != 1) break;
+        ++n;
+        if (bytes[n-1] != expected[n-1]) break;
     }
-    for (size_t i = 0; i < sizeof(BREAK_IN) - 1; i++) {
-        ret = read(port, &echo, 1);
-        if (ret != 1 || echo != BREAK_IN[i]) {
-            sprintf(message, "TX fail: expected break char 0x%02x but got 0x%02x", echo,
-                BREAK_IN[i]);
-	    LOGERR(message);
-            return(-1);
-        }
-    }
-    return(0);
+    if (n == sizeof expected && !memcmp(bytes, expected, sizeof expected))
+        return 0;
+    int pos = snprintf(message, sizeof message, "EMS BREAK: expected FF 00 00, received (%zu):", n);
+    for (size_t i = 0; i < n; ++i)
+        pos += snprintf(message+pos, sizeof message-(size_t)pos, " %02X", (unsigned)bytes[i]);
+    LOGERR(message);
+    return -1;
 }
 
 // Loop that reads single characters until a full packet is received.
@@ -114,6 +129,41 @@ void rx_done() {
     char message[MAXPATH];
     uint8_t dst;
 
+    /* Own transaction: distinguish transport echo, ACK and actual readback.
+     * Do not pass directed replies to the legacy decoder (fixed offsets). */
+    if (client_id && polled_id == client_id && (state == READ || state == WROTE)) {
+        if (state == WROTE && rx_len == 1 && (rx_buf[0] == 1 || rx_buf[0] == 4)) {
+            if (rx_buf[0] == 1) { LOGIT("EMS command: ACK 01 (read back parameter separately)"); }
+            else { LOGERR("EMS command: NACK 04 (rejected)"); }
+            release_poll(); return;
+        }
+        if (state == READ && rx_len >= read_expected_len + 1 &&
+            !memcmp(read_expected, rx_buf, read_expected_len)) {
+            size_t bytes = rx_len - read_expected_len - 1;
+            if (calc_crc(rx_buf, (ssize_t)rx_len) != rx_buf[rx_len - 1] || bytes > read_requested) {
+                LOGERR("EMS command: invalid read response (CRC/length)");
+            } else if (!bytes) {
+                LOGERR("EMS command: empty read response (unsupported or no data)");
+            } else {
+                int pos = snprintf(message, sizeof message, "EMS command: READ OK src=%02X type=", (unsigned)rx_buf[0]);
+                if (read_expected_len == 6)
+                    pos += snprintf(message + pos, sizeof message - (size_t)pos, "%04X", ((unsigned)rx_buf[4]+1u)*256u+rx_buf[5]);
+                else
+                    pos += snprintf(message + pos, sizeof message - (size_t)pos, "%02X", (unsigned)rx_buf[2]);
+                pos += snprintf(message + pos, sizeof message - (size_t)pos, " offset=%u data:", (unsigned)rx_buf[3]);
+                for (size_t i = read_expected_len; i < rx_len - 1; ++i)
+                    pos += snprintf(message + pos, sizeof message - (size_t)pos, " %02X", (unsigned)rx_buf[i]);
+                LOGIT(message);
+            }
+            release_poll(); return;
+        }
+        /* A new poll or unrelated traffic superseded the transaction.
+         * Never retry or claim success; never release someone else's bus. */
+        LOGERR("EMS command: expected response missing; result unknown");
+        state = RELEASED;
+    }
+    if (rx_len == 0) return;
+
     // Handle MAC packages first. They always have length 1.
     // MASTER_ID poll requests (bus assigns) have bit 7 set (0x80).
     // Bus release messages is the device ID, between 8 and 127 (0x08-0x7f).
@@ -130,15 +180,17 @@ void rx_done() {
 		LOGERR(message);
                 stats.rx_mac_errors++;
             }
-            if (polled_id == client_id) {
+            if (client_id && polled_id == client_id) {
                 // The ACK is for us after a write command. We can send another message.
                 handle_poll();
             } else {
                 state = ASSIGNED;
             }
+        } else if (rx_buf[0] == 0x04) {
+            if (state == WROTE) state = ASSIGNED;
         } else if (rx_buf[0] >= 0x08 && rx_buf[0] < 0x80) {
             // Bus release.
-            if (state != ASSIGNED) {
+            if (state != ASSIGNED && state != RELEASED) {
                 sprintf(message, "Got bus release from 0x%02hhx without prior poll request", rx_buf[0]);
 		LOGERR(message);
                 stats.rx_mac_errors++;
@@ -153,7 +205,7 @@ void rx_done() {
                 stats.rx_mac_errors++;
             }
             polled_id = rx_buf[0] & 0x7f;
-            if (polled_id == client_id) {
+            if (client_id && polled_id == client_id) {
                 gettimeofday(&got_bus, NULL);
                 handle_poll();
             } else {
@@ -232,7 +284,7 @@ void rx_done() {
             stats.rx_format++;
             return;
         }
-        if (polled_id == client_id) {
+        if (client_id && polled_id == client_id) {
             handle_poll();
         }
     } else if (state == WROTE) {
@@ -247,7 +299,9 @@ void rx_done() {
         return;
     }
 
-    // Do not check the CRC here. It adds too much delay and we risk missing a poll cycle.
+    /* Do not forward directed frames for our client into the legacy decoder. */
+    if (client_id && rx_buf[1] == client_id) return;
+    // Legacy passive path unchanged (CRC and length checks remain a separate task).
     stats.rx_success++;
     if (mq_send(rx_queue, (char *)rx_buf, rx_len, 0) == -1) {
         sprintf(message, "RX: Could not add packet to queue: %s", strerror(errno));

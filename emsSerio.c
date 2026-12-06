@@ -37,6 +37,9 @@ int waitingfor;
 struct STATS stats;
 pthread_t readloop = 0;
 int Logging = 0;
+extern uint8_t client_id;
+int allow_writes = 0;
+static int active_bus = 0;
 
 // forward declarations
 int getConfig(enum varType, void *var, char *defVal, char *cFile, char *group, char *key);
@@ -95,7 +98,7 @@ void stop_handler() {
 }
 
 void *read_loop() {
-    int abort;
+    int abort = 0;
 
     {
         // Do not accept signals. They should be handled by calling code.
@@ -138,7 +141,18 @@ int start(ems *emsPtrL) {
 	LOGIT(message);
     }
     
-    ret = setup_queue(&tx_queue, emsPtrL->txqueue);
+    if (client_id) {
+        /* Active mode: recreate only TX queue, root-only by default. Start only
+         * when no other emsSerio instance owns the UART. */
+        struct mq_attr attr = {.mq_maxmsg=32, .mq_msgsize=MAX_PACKET_SIZE};
+        if (mq_unlink(emsPtrL->txqueue) < 0 && errno != ENOENT) {
+            LOGERR("Cannot unlink old TX queue"); return -1;
+        }
+        tx_queue = mq_open(emsPtrL->txqueue, O_RDWR | O_NONBLOCK | O_CREAT | O_EXCL, 0600, &attr);
+        ret = tx_queue == (mqd_t)-1 ? errno : 0;
+    } else {
+        ret = setup_queue(&tx_queue, emsPtrL->txqueue);
+    }
     if (tx_queue == -1) {
         sprintf(message, "Failed to open TX message queue: %i %s (%d)", tx_queue, strerror(ret), ret);
 	LOGERR(message);
@@ -159,6 +173,17 @@ int start(ems *emsPtrL) {
 	LOGIT(message);
     }
     
+    /* Never execute commands left queued before activation/restart. */
+    if (client_id) {
+        char discard[MAX_PACKET_SIZE];
+        ssize_t n;
+        do { n = mq_receive(tx_queue, discard, sizeof discard, NULL); }
+        while (n >= 0 || errno == EINTR);
+        if (errno != EAGAIN) {
+            LOGERR("Cannot clear TX queue");
+            return -1;
+        }
+    }
     ret = pthread_create(&readloop, NULL, &read_loop, NULL);
     if (ret != 0)
         handle_error_en(ret, "pthread_create");
@@ -190,8 +215,10 @@ int main(int argc, char *argv[]) {
     Daemon = true;
     Debug = false;
     
-    while ((c = getopt (argc, argv, "vnhl:")) != -1) {
+    while ((c = getopt (argc, argv, "vnhl:aw")) != -1) {
         switch (c) {
+        case 'a': active_bus = 1; break;
+        case 'w': allow_writes = 1; break;
         case 'v': // be verbose
             Debug = true;
             break;
@@ -206,6 +233,7 @@ int main(int argc, char *argv[]) {
             fprintf (stderr, "%s:\n\tOption -v activates debug mode,\n", argv[0]);
             fprintf (stderr, "\tOption -?/-h show this information\n");
             fprintf (stderr, "\tOption -V show the version information\n");
+            fprintf(stderr, "\t-a enables EMS client; -w additionally enables writes (requires -a)\n");
             fprintf (stderr, "\tOption -l # sets the loging type to #\n");
             exit(0);
             break;
@@ -215,6 +243,19 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (allow_writes && !active_bus) {
+        fprintf(stderr, "-w requires -a\n");
+        return EXIT_FAILURE;
+    }
+    if (active_bus) {
+        int id = CLIENT_ID;
+        getConfig(INT, &id, "11", CONFIGFILE, "EMS", "client_id");
+        if (id != CLIENT_ID) {
+            fprintf(stderr, "This build only supports the service-key ID 0x0b\n");
+            return EXIT_FAILURE;
+        }
+        client_id = (uint8_t)id;
+    }
 #define DAEMON_NAME "emsSerio"
     sprintf(DaemonName, "%s", DAEMON_NAME);
 
@@ -244,8 +285,8 @@ int main(int argc, char *argv[]) {
 
     emsPtr = shmat(ShmId, NULL, 0);
     sprintf(message,
-	    "%s: attached shared memory, shmid = %d, ptr = %x",
-	    DaemonName, ShmId, (int)emsPtr);
+	    "%s: attached shared memory, shmid = %d, ptr = %p",
+	    DaemonName, ShmId, (void *)emsPtr);
     LOGIT(message);
 
     if (emsPtr != (void *) -1) {
@@ -336,6 +377,8 @@ int main(int argc, char *argv[]) {
 
     // start thread
     ret = start(emsPtr);
+
+    if (ret != 0) return EXIT_FAILURE;
 
     // Set signal handler and wait for the thread
     signal_action.sa_handler = sig_stop;

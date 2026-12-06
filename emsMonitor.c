@@ -11,12 +11,82 @@
 
 #include "ems.h"
 #include "emsDevices.h"
+#include "emsCommandOps.h"
 
 char SVN[] = "$Id: emsMonitor.c 62 2022-03-06 17:20:16Z juh $";
 char hLine[] = "───────────────────────────────────────────────────────────────────────────";
 
 // declarations
 void itoa(int value, char* str, int base);
+
+/* One explicit request, HK1 only. Restore canonical input temporarily.
+ * Actual result is reported by emsSerio; do not modify any measurement. */
+static void command_menu(emsCmd *cmd, const struct termios *orig,
+                         const struct termios *raw)
+{
+    char line[128], confirm[16], op, extra, qname[MAXNAME];
+    double t = 0;
+    int fields, rc = -EINVAL;
+    unsigned h = 0, whole = 0;
+    if (tcsetattr(STDIN_FILENO, TCSANOW, orig) < 0) { perror("terminal"); return; }
+    printf("\nEMS command (HK1):\n"
+           " i = identify, k = read HK1, d = read DHW, v = read max-flow\n"
+           " n DEG = eco, c DEG = comfort2, t DEG = temporary, r = clear temporary\n"
+           " m DEG = manual temperature, M = manual mode, a = automatic\n"
+           " w DEG = DHW, f DEG = max-flow (limits required)\n"
+           " Empty input cancels. Writes require -W and emsSerio -a -w.\n> ");
+    fflush(stdout);
+    if (!fgets(line, sizeof line, stdin)) goto done;
+    if (!strchr(line, '\n')) { int ch; while ((ch=getchar())!='\n' && ch!=EOF) {} goto done; }
+    fields = sscanf(line, " %c %lf %c", &op, &t, &extra);
+    if (fields < 1 || fields > 2) goto done;
+    memcpy(qname, emsPtr->txqueue, sizeof qname);
+    if (!memchr(qname, 0, sizeof qname) || qname[0] != '/') {
+        fprintf(stderr, "Invalid queue name\n"); goto done;
+    }
+    cmd->context=qname;
+    if (fields == 1 && op=='i') rc=emsCmdRead(cmd,0x10,2,0,8);
+    else if (fields == 1 && op=='k') rc=emsCmdRead(cmd,0x10,0x2b9,0,11);
+    else if (fields == 1 && op=='d') rc=emsCmdRead(cmd,0x10,0x31b,0,2);
+    else if (fields == 1 && op=='v') rc=emsCmdRead(cmd,0x08,0xe6,1,1);
+    else {
+        if (!cmd->writes_enabled) { fprintf(stderr,"Writes disabled: use -W\n"); goto done; }
+        if (fields==2) {
+            if (!(t>=5 && t<=90)) goto done;
+            h=(unsigned)(2*t); whole=(unsigned)t;
+            if ((double)h != 2*t || ((op=='w' || op=='f') && (double)whole!=t)) goto done;
+        }
+        printf("Send requested change? Type YES: "); fflush(stdout);
+        if (!fgets(confirm,sizeof confirm,stdin) || strcmp(confirm,"YES\n")) goto done;
+        if (fields==2 && op=='n') rc=emsCmdSetEco(cmd,1,h);
+        else if (fields==2 && op=='c') rc=emsCmdSetComfort(cmd,1,h);
+        else if (fields==2 && op=='t') rc=emsCmdSetTemporaryTemp(cmd,1,h);
+        else if (fields==2 && op=='m') rc=emsCmdSetManualTemp(cmd,1,h);
+        else if (fields==2 && op=='w') rc=emsCmdSetDhw(cmd,whole);
+        else if (fields==2 && op=='f') rc=emsCmdSetMaxFlow(cmd,whole);
+        else if (fields==1 && op=='r') rc=emsCmdClearTemporaryTemp(cmd,1);
+        else if (fields==1 && op=='a') rc=emsCmdSetAuto(cmd,1,1);
+        else if (fields==1 && op=='M') rc=emsCmdSetAuto(cmd,1,0);
+    }
+    if (rc) fprintf(stderr,"Command not queued: %s\n",strerror(-rc));
+    else puts("Queued only: check emsSerio log and read back the parameter.");
+    fflush(stdout);
+    sleep(2);
+done:
+    cmd->context=NULL;
+    tcsetattr(STDIN_FILENO,TCSANOW,raw);
+}
+
+static unsigned command_limit(const char *arg, unsigned max)
+{
+    char *end;
+    errno=0;
+    unsigned long v=strtoul(arg,&end,10);
+    if (errno || end==arg || *end || !v || v>max) {
+        fprintf(stderr,"Invalid command temperature limit\n"); exit(EXIT_FAILURE);
+    }
+    return (unsigned)v;
+}
 
 int main(int argc, char *argv[]) {
     int c, res;
@@ -30,8 +100,13 @@ int main(int argc, char *argv[]) {
     static struct termios oldt, newt;
     struct termios orig_term, raw_term;
 
-    while ((c = getopt (argc, argv, "vnxhVi:k:")) != -1) {
+    emsCmd cmd = {.send=emsCmdQueue};
+    while ((c = getopt (argc, argv, "vnxhVi:k:WF:L:H:")) != -1) {
         switch (c) {
+        case 'W': cmd.writes_enabled=1; break;
+        case 'F': cmd.max_flow=command_limit(optarg,90); break;
+        case 'L': cmd.min_dhw=command_limit(optarg,60); break;
+        case 'H': cmd.max_dhw=command_limit(optarg,60); break;
         case 'i':
             shmid = atoi(optarg);
             break;
@@ -50,6 +125,7 @@ int main(int argc, char *argv[]) {
             fprintf (stderr, "%s:\n\tOption -v activates debug mode,\n", argv[0]);
             fprintf (stderr, "\tOption -?/-h show this information\n");
             fprintf (stderr, "\tOption -V show the version information\n");
+            fprintf(stderr,"\t-W enables command writes; -F max-flow, -L min-DHW, -H max-DHW\n");
             fprintf (stderr, "\tOption -i # sets the shmid to #\n");
             exit(0);
             break;
@@ -68,6 +144,7 @@ int main(int argc, char *argv[]) {
     }
     else {
         emsPtr = shmat(shmid, NULL, 0);  // <- this NULL is discussable - the size could be wrong...
+        if (emsPtr == (void *)-1) { perror("shmat"); return EXIT_FAILURE; }
         printf("emsMonitor: attached shared memory, shmid = %d\n", shmid);
     }
 
@@ -192,8 +269,8 @@ int main(int argc, char *argv[]) {
 	}
 	printf("───────────────────────────\n");
 	printf(" press 'q' to quit, 'c' to switch data/configuration, 'd' to increase debug, 'x' to decrease debug level,\n");
-	printf(" 'w' water desinfect, 't' stop desinfect, 's' toggle summer mode\n");
-	printf(" 'p'/'r' to activate/stop circulation pump for warm water\n");
+	printf(" 'b' EMS command menu (HK1); check emsSerio log for actual result.\n");
+	
 	
 	int len = read(STDIN_FILENO, &ch, 1);
 	if (len == 1) {
@@ -221,27 +298,13 @@ int main(int argc, char *argv[]) {
                     config = true;
                 break;
 
-            case 'p':
-                // set circulation pump on
-                emsPtr->circPump = 1;
+            case 'b':
+                command_menu(&cmd, &orig_term, &raw_term);
                 break;
-                 
-            case 'r':
-                // set circulation pump off
-                emsPtr->circPump = 0;
-                break;
-                
+
             case 'd':
             case 'D':
                 emsPtr->debug++;
-                break;
-                
-            case 's':
-            case 'S':
-                if (emsPtr->summerMode)
-                    emsPtr->summerMode = false;
-                else
-                    emsPtr->summerMode = true;
                 break;
                 
             case 'x':

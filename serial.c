@@ -30,7 +30,7 @@ int open_serial(char *tty_path) {
     tios.c_lflag &= ~(ICANON | ECHO | ECHOE | ECHOK | ECHONL | ISIG | IEXTEN |
                       ECHOPRT | ECHOCTL | ECHOKE);
     tios.c_oflag &= ~(OPOST | ONLCR | OCRNL);
-    tios.c_iflag &= ~(INLCR | IGNCR | ICRNL | IGNBRK | BRKINT | IUCLC);
+    tios.c_iflag &= ~(INLCR | IGNCR | ICRNL | IGNBRK | BRKINT | IGNPAR | IUCLC);
 
     // Enable parity marking.
     // This is important as each telegramme is terminated by a BREAK signal.
@@ -52,7 +52,7 @@ int open_serial(char *tty_path) {
     // One stop bit
     tios.c_cflag &= ~CSTOPB;
     // No hardware or software flow control
-    tios.c_iflag &= ~(IXON | IXOFF);
+    tios.c_iflag &= ~(IXON | IXOFF | IXANY);
     tios.c_cflag &= ~CRTSCTS;
     // Buffer
     tios.c_cc[VMIN] = 1;
