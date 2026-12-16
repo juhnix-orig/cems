@@ -40,25 +40,31 @@ int rx_wait() {
 }
 
 /* A BREAK is represented by PARMRK as FF 00 00, not an ACK.
- * Bound the entire read to 5 ms; stop at the first mismatch. */
+ * Bound the entire read to 10 ms; stop at the first mismatch. */
 int rx_break(void) {
     static const uint8_t expected[] = {0xff, 0x00, 0x00};
     struct timespec start, now;
     uint8_t bytes[3];
     size_t n = 0;
+    int last_poll = -2, last_errno = 0, last_read = -2;
+    short last_events = 0;
     char message[MAXPATH];
     if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) return -1;
     while (n < sizeof expected) {
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) break;
         int64_t elapsed = (int64_t)(now.tv_sec-start.tv_sec)*1000000000LL
                         + (now.tv_nsec-start.tv_nsec);
-	int64_t left = 10000000LL - elapsed; // was 5 ms, changed to 10 ms
+	int64_t left = 40000000LL - elapsed;
         if (left <= 0) break;
         struct pollfd p = { .fd = port, .events = POLLIN };
         int rc = poll(&p, 1, (int)((left+999999)/1000000));
+        last_poll = rc;
+        last_errno = rc < 0 ? errno : 0;
+        last_events = p.revents;
         if (rc < 0 && errno == EINTR) continue;
         if (rc != 1 || !(p.revents & POLLIN)) break;
-        if (read(port, &bytes[n], 1) != 1) break;
+        last_read = (int)read(port, &bytes[n], 1);
+        if (last_read != 1) { last_errno = last_read < 0 ? errno : 0; break; }
         ++n;
         if (bytes[n-1] != expected[n-1]) break;
     }
@@ -67,6 +73,10 @@ int rx_break(void) {
     int pos = snprintf(message, sizeof message, "EMS BREAK: expected FF 00 00, received (%zu):", n);
     for (size_t i = 0; i < n; ++i)
         pos += snprintf(message+pos, sizeof message-(size_t)pos, " %02X", (unsigned)bytes[i]);
+    LOGERR(message);
+    snprintf(message, sizeof message,
+             "BREAK RX detail: poll=%d revents=0x%04x read=%d errno=%d",
+             last_poll, (unsigned)(unsigned short)last_events, last_read, last_errno);
     LOGERR(message);
     return -1;
 }
@@ -129,6 +139,8 @@ void rx_done() {
     char message[MAXPATH];
     uint8_t dst;
 
+    if (rx_len == 0) return;
+
     /* Own transaction: distinguish transport echo, ACK and actual readback.
      * Do not pass directed replies to the legacy decoder (fixed offsets). */
     if (client_id && polled_id == client_id && (state == READ || state == WROTE)) {
@@ -162,7 +174,6 @@ void rx_done() {
         LOGERR("EMS command: expected response missing; result unknown");
         state = RELEASED;
     }
-    if (rx_len == 0) return;
 
     // Handle MAC packages first. They always have length 1.
     // MASTER_ID poll requests (bus assigns) have bit 7 set (0x80).

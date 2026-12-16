@@ -262,7 +262,7 @@ int main(int argc, char *argv[]) {
     if (Daemon) {
         //Set our Logging Mask and open the Log
         //setlogmask(LOG_UPTO(LOG_NOTICE));
-        openlog(DaemonName, LOG_CONS | LOG_NDELAY | LOG_PERROR | LOG_PID, LOG_USER);
+        openlog(DaemonName, LOG_CONS | LOG_NDELAY | LOG_PID, LOG_USER);
         syslog(LOG_INFO, "%s running as daemon", DaemonName);
     }   
 
@@ -364,10 +364,23 @@ int main(int argc, char *argv[]) {
 	//if ((chdir("/")) < 0) { exit(EXIT_FAILURE); }
 	
 	//Close Standard File Descriptors
-	close(STDIN_FILENO);
-	//close(STDOUT_FILENO);
-	close(STDERR_FILENO);
+	int nullfd = open("/dev/null", O_RDWR);
+	
+	if (nullfd < 0) {
+	    LOGERR("Cannot open /dev/null");
+	    exit(EXIT_FAILURE);
+	}
 
+	if (dup2(nullfd, STDIN_FILENO) < 0 ||
+	    dup2(nullfd, STDOUT_FILENO) < 0 ||
+	    dup2(nullfd, STDERR_FILENO) < 0) {
+	    LOGERR("Cannot redirect standard file descriptors");
+	    exit(EXIT_FAILURE);
+	}
+
+	if (nullfd > STDERR_FILENO)
+	    close(nullfd);
+	
 	sprintf(message, "%s: closed stdin, stdout and stderr", DaemonName);
 	LOGIT(message);
     } // daemon mode
