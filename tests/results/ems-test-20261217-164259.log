@@ -1,0 +1,109 @@
+EMS remaining tests; daemon PID=13369; no simultaneous EMS commands or RC310 parameter changes.
+Keep emsSerio -a -w; each write needs ACK and separate readback. A-C are not repeated.
+Wait for normal heating operation before testing. On uncertainty, stop and inspect before restoration.
+16:42:59 ./emsCommand -s identify 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02 offset=0 data: 9E 4A 03 00 FF 00 00 00
+Read-only preflight OK.
+16:43:00 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 24 01 00 FF FF 00 28
+D: comfort 20.0 -> 20.5 -> 20.0 C
+16:43:11 ./emsCommand -w comfort 1 20.5 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:12 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 29 26 24 01 00 FF FF 00 28
+16:43:13 ./emsCommand -w comfort 1 20.0 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:14 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 24 01 00 FF FF 00 28
+PASS: D (original value verified)
+16:43:14 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 24 01 00 FF FF 00 28
+E: eco 18.0 -> 18.5 -> 18.0 C
+16:43:22 ./emsCommand -w eco 1 18.5 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:23 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 25 01 00 FF FF 00 28
+16:43:24 ./emsCommand -w eco 1 18.0 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:25 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 24 01 00 FF FF 00 28
+PASS: E (original value verified)
+16:43:26 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 24 01 00 FF FF 00 28
+F-H: auto/manual, temporary 20.5 C, clear. May temporarily activate heating according to schedule. Restore manual and no override.
+16:43:35 ./emsCommand -w auto 1 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:37 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: FF 2E 28 26 24 01 00 FF FF 00 28
+16:43:38 ./emsCommand -w temporary 1 20.5 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:39 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: FF 2E 28 26 24 01 00 FF 29 00 28
+16:43:40 ./emsCommand -w clear 1 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:41 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: FF 2E 28 26 24 01 00 FF FF 00 28
+16:43:42 ./emsCommand -w manual 1 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:43 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 24 01 00 FF FF 00 28
+16:43:44 ./emsCommand -s hc 1 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02B9 offset=0 data: 00 2E 28 26 24 01 00 FF FF 00 28
+PASS: F-H: auto, manual, temporary, clear (original value verified)
+16:43:45 ./emsCommand -s dhw-mode 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02F5 offset=2 data: 04
+I: dhw-mode 4 -> 3 -> 4 (may change DHW schedule)
+16:43:53 ./emsCommand -w dhw-mode 3 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:54 ./emsCommand -s dhw-mode 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02F5 offset=2 data: 03
+16:43:56 ./emsCommand -w dhw-mode 4 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:43:57 ./emsCommand -s dhw-mode 
+Queued read; check emsSerio log.
+EMS command: READ OK src=10 type=02F5 offset=2 data: 04
+PASS: I: dhw-mode (original value verified)
+16:43:58 ./emsCommand -s flow-read 
+Queued read; check emsSerio log.
+EMS command: READ OK src=08 type=E6 offset=1 data: 5A
+J: maximum flow limit 90 -> 89 -> 90 C. Approve only if both limits are suitable for the installation.
+16:44:03 ./emsCommand -w -F 90 max-flow 89 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:44:04 ./emsCommand -s flow-read 
+Queued read; check emsSerio log.
+EMS command: READ OK src=08 type=E6 offset=1 data: 59
+16:44:05 ./emsCommand -w -F 90 max-flow 90 
+Queued write; check emsSerio log and read back.
+EMS command: ACK 01 (read back parameter separately)
+16:44:06 ./emsCommand -s flow-read 
+Queued read; check emsSerio log.
+EMS command: READ OK src=08 type=E6 offset=1 data: 5A
+PASS: J: max-flow (original value verified)
+Finished: 5 groups passed, 0 groups skipped (5 groups total).
+Log: ems-test-20261217-164259.log (exit=0)
