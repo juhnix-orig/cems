@@ -87,7 +87,8 @@ void rx_packet(int *abort) {
     uint8_t c;
     unsigned int parity = 0;
     unsigned int parity_errors = 0;
-
+    int overflow = 0;
+    
     rx_len = 0;
     while (*abort != 1) {
         if (read(port, &c, 1) != 1)
@@ -110,27 +111,28 @@ void rx_packet(int *abort) {
                 continue;
             }
         }
-        if (parity == 2) {
-            if (c == 0x00) {
-                // A parity marked 0x00. This is the end message signal.
-                return;
-            }
-            // A character with parity mark.
-            // This should not happen as other charaters are not sent with a parity bit.
-            parity_errors++;
-            parity = 0;
-        }
-
-        // Discard all character above the message limit and warn.
-        if (rx_len >= MAX_PACKET_SIZE) {
-            if (rx_len == MAX_PACKET_SIZE) {
-                sprintf(message, "Maximum packet size reached. Following characters ignored."
-                               "\tIs your serial connected and is it detecting breaks?");
-		LOGERR(message);
+	if (parity == 2) {
+	    if (c == 0x00) {
+		// BREAK: end of telegram
+		if (overflow)
+		    rx_len = 0;
+		
+		return;
 	    }
-            continue;
-        }
-        rx_buf[rx_len++] = c;
+	    parity_errors++;
+	    parity = 0;
+	}
+	
+        // Discard all character above the message limit and warn.
+	if (rx_len >= MAX_PACKET_SIZE) {
+	    if (!overflow) {
+		overflow = 1;
+		LOGERR("RX: Maximum packet size exceeded; "
+		       "discarding frame until next BREAK");
+	    }
+	    continue;
+	}
+	rx_buf[rx_len++] = c;
     }
 }
 

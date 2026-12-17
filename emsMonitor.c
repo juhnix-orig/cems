@@ -47,7 +47,7 @@ static void command_menu(emsCmd *cmd, const struct termios *orig,
     cmd->context=qname;
     if (fields == 1 && op=='i') rc=emsCmdRead(cmd,0x10,2,0,8);
     else if (fields == 1 && op=='k') rc=emsCmdRead(cmd,0x10,0x2b9,0,11);
-    else if (fields == 1 && op=='d') rc=emsCmdRead(cmd,0x10,0x31b,0,2);
+    else if (fields == 1 && op=='d') rc=emsCmdRead(cmd, 0x08, 0xea, 6, 1);
     else if (fields == 1 && op=='v') rc=emsCmdRead(cmd,0x08,0xe6,1,1);
     else {
         if (!cmd->writes_enabled) { fprintf(stderr,"Writes disabled: use -W\n"); goto done; }

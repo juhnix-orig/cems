@@ -10,12 +10,14 @@ typedef struct {
     void *context;
     int writes_enabled;
     unsigned max_flow; /* installation-specific upper limit, <= 90 */
-    unsigned min_dhw, max_dhw; /* approved limits, within 40..60 */
+    unsigned min_dhw, max_dhw; /* explicit limits: regular 40..60, reduced 35..60 */
 } emsCmd;
 int emsCmdQueue(void *queue_name, const uint8_t *frame, size_t len);
 int emsCmdRead(const emsCmd *, uint8_t dest, uint16_t type, uint8_t offset, uint8_t length);
 int emsCmdSetMaxFlow(const emsCmd *, unsigned celsius);
 int emsCmdSetDhw(const emsCmd *, unsigned celsius);
+int emsCmdSetDhwLow(const emsCmd *, unsigned celsius);
+int emsCmdSetDhwMode(const emsCmd *, unsigned mode);
 int emsCmdSetComfort(const emsCmd *, unsigned hc, unsigned half_degrees);
 int emsCmdSetEco(const emsCmd *, unsigned hc, unsigned half_degrees);
 int emsCmdSetManualTemp(const emsCmd *, unsigned hc, unsigned half_degrees);

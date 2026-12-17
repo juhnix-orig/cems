@@ -31,14 +31,20 @@ static void usage(const char *name)
 {
     fprintf(stderr,"%s [-s | -w] [-F max-flow] [-L min-DHW] [-H max-DHW] command ...\n"
       "Default: preview only; -s: live reads only; -w: live writes (requires emsSerio -a -w).\n"
-      "read DEST TYPE OFFSET LENGTH (hex with 0x) | identify | hc HC | dhw-read | flow-read\n"
+      "read DEST TYPE OFFSET LENGTH (hex with 0x) | identify | hc HC | flow-read\n"
+      "dhw-read | dhw-read-low | dhw-params | dhw-monitor | dhw-mode [0..4]\n"
+      "dhw-read: regular setpoint; dhw-read-low: reduced setpoint.\n"
+      "dhw-params: EA offsets 5..22; dhw-mode without argument reads mode.\n"
       "eco HC DEG | comfort HC DEG | temporary HC DEG | manual-temp HC DEG\n"
-      "clear HC | auto HC | manual HC | dhw DEG | max-flow DEG\n"
+      "clear HC | auto HC | manual HC | max-flow DEG\n"
+      "dhw-temp DEG (alias dhw DEG) | dhw-temp-low DEG\n"
+      "DHW temperatures: whole degrees, regular 40..60, reduced 35..60.\n"
       "-F, -L and -H are installation limits, not commands; explicitly supply for corresponding live writes.\n",name);
 }
 int main(int argc, char **argv)
 {
     int opt, live=0, rc=-EINVAL, write_cmd=0;
+    int min_dhw_explicit=0;
     unsigned a=0,b=0,d=0,e=0;
     emsCmd c={.send=preview,.writes_enabled=1};
     char qname[MAXNAME];
@@ -47,7 +53,7 @@ int main(int argc, char **argv)
         case 's': if (live) goto bad; live=1; break;
         case 'w': if (live) goto bad; live=2; break;
         case 'F': if(number(optarg,90,&c.max_flow)) goto bad; break;
-        case 'L': if(number(optarg,60,&c.min_dhw)) goto bad; break;
+        case 'L': if(number(optarg,60,&c.min_dhw) || !c.min_dhw) goto bad; min_dhw_explicit=1; break;
         case 'H': if(number(optarg,60,&c.max_dhw)) goto bad; break;
         case 'h': usage(argv[0]); return 0;
         default: goto bad;
@@ -76,11 +82,28 @@ int main(int argc, char **argv)
         rc=emsCmdRead(&c,(uint8_t)a,(uint16_t)b,(uint8_t)d,(uint8_t)e);
     else if(!strcmp(op,"identify") && n==0) rc=emsCmdRead(&c,0x10,2,0,8);
     else if(!strcmp(op,"hc") && n==1 && !number(v[0],4,&a) && a) rc=emsCmdRead(&c,0x10,(uint16_t)(0x2b9+a-1),0,11);
-    else if(!strcmp(op,"dhw-read") && n==0) rc=emsCmdRead(&c,0x10,0x31b,0,2);
+    else if(!strcmp(op,"dhw-read") && n==0) rc=emsCmdRead(&c,0x08,0xea,6,1);
+    else if(!strcmp(op,"dhw-read-low") && n==0) rc=emsCmdRead(&c,0x08,0xea,18,1);
+    else if(!strcmp(op,"dhw-params") && n==0) rc=emsCmdRead(&c,0x08,0xea,5,18);
+    else if(!strcmp(op,"dhw-monitor") && n==0) rc=emsCmdRead(&c,0x08,0xe9,0,24);
+    else if(!strcmp(op,"dhw-mode") && n==0) rc=emsCmdRead(&c,0x10,0x02f5,2,1);
     else if(!strcmp(op,"flow-read") && n==0) rc=emsCmdRead(&c,0x08,0xe6,1,1);
     else {
         write_cmd=1;
-        if(!strcmp(op,"dhw") && n==1 && !number(v[0],60,&a)) rc=emsCmdSetDhw(&c,a);
+        /* Explicit permission is checked before invoking any write helper. */
+        if (live == 1) {
+            fprintf(stderr, "Writes require -w (or omit -s for preview only).\n");
+            return 1;
+        }
+        if((!strcmp(op,"dhw") || !strcmp(op,"dhw-temp")) && n==1 && !number(v[0],60,&a))
+            rc=emsCmdSetDhw(&c,a);
+        else if(!strcmp(op,"dhw-temp-low") && n==1 && !number(v[0],60,&a)) {
+            /* Preview can include the existing 35 C reduced setpoint. */
+            if (!live && !min_dhw_explicit) c.min_dhw = 35;
+            rc=emsCmdSetDhwLow(&c,a);
+        }
+        else if(!strcmp(op,"dhw-mode") && n==1 && !number(v[0],4,&a))
+            rc=emsCmdSetDhwMode(&c,a);
         else if(!strcmp(op,"max-flow") && n==1 && !number(v[0],90,&a)) rc=emsCmdSetMaxFlow(&c,a);
         else if(n==1 && !number(v[0],4,&a) && a) {
             if(!strcmp(op,"clear")) rc=emsCmdClearTemporaryTemp(&c,a);

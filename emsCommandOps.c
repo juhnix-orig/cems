@@ -65,10 +65,24 @@ int emsCmdSetMaxFlow(const emsCmd *c, unsigned t)
     if (!c || c->max_flow < 20 || c->max_flow > 90 || t < 20 || t > c->max_flow) return -EINVAL;
     return build(c, MASTER_ID, 0xe6, 1, (uint8_t)t, 0);
 }
-int emsCmdSetDhw(const emsCmd *c, unsigned t)
+/* MC110: the regular and reduced setpoints were read successfully
+ * from EA offsets 6 and 18. Writes still require hardware validation. */
+static int dhw_temp(const emsCmd *c, uint8_t offset, unsigned t,
+                    unsigned lower_limit)
 {
-    if (!c || c->min_dhw < 40 || c->max_dhw > 60 || c->min_dhw > c->max_dhw || t < c->min_dhw || t > c->max_dhw) return -EINVAL;
-    return build(c, 0x10, 0x031b, 0, (uint8_t)t, 0);
+    if (!c || c->min_dhw < lower_limit || c->max_dhw > 60 ||
+        c->min_dhw > c->max_dhw || t < c->min_dhw || t > c->max_dhw)
+        return -EINVAL;
+    return build(c, MASTER_ID, 0xea, offset, (uint8_t)t, 0);
+}
+int emsCmdSetDhw(const emsCmd *c, unsigned t)
+{ return dhw_temp(c, 6, t, 40); }
+int emsCmdSetDhwLow(const emsCmd *c, unsigned t)
+{ return dhw_temp(c, 18, t, 35); }
+int emsCmdSetDhwMode(const emsCmd *c, unsigned mode)
+{
+    if (mode > 4) return -EINVAL;
+    return build(c, 0x10, 0x02f5, 2, (uint8_t)mode, 0);
 }
 static int hc_write(const emsCmd *c, unsigned hc, uint8_t off, unsigned t)
 {

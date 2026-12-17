@@ -105,14 +105,14 @@ int main(int argc , char *argv[])
     }
 
     emsPtr = shmat(ShmId, NULL, 0);
-    sprintf(message,
-	    "%s: attached shared memory, shmid = %d, ptr = %x",
-	    DaemonName, ShmId, (int)emsPtr);
-    LOGIT(message);
 
     if (emsPtr != (void *) -1) {
         // init status vars
         emsPtr->heartbeatDecode = time(NULL);
+	sprintf(message,
+		"%s: attached shared memory, shmid = %d, ptr = %x",
+		DaemonName, ShmId, (int)emsPtr);
+	LOGIT(message);
     } else {
         sprintf(message,  "%s: could not attach shared memory at line %d, errno = %d (%s)",
                 DaemonName, __LINE__, errno, strerror(errno));
@@ -139,45 +139,6 @@ int main(int argc , char *argv[])
 	sprintf(message, "%s: couldn't open the message queue. Error : %s\n", DaemonName, strerror(sterr));
 	LOGERR(message);
 	exit(sterr);
-    }
-
-    if (Daemon) {
-        //Set our Logging Mask and open the Log
-        //setlogmask(LOG_UPTO(LOG_NOTICE));
-        openlog(DaemonName, LOG_CONS | LOG_NDELAY | LOG_PERROR | LOG_PID, LOG_USER);
-        syslog(LOG_INFO, "%s running as daemon", DaemonName);
-    }   
-
-    // try to get shared memory, if it already exists or create it
-    ShmId = shmget(key, sizeof(ems), 0);
-    if (ShmId < 0) {
-        sprintf(message,
-                "%s: could not get shared memory, shmid = %d, error %d, %s. Try %d / 30",
-                DaemonName, ShmId, errno, strerror(errno), tries);
-        LOGERR(message);
-	// try to create it
-	ShmId = shmget(key, sizeof(ems), IPC_CREAT | 0666);
-	if (errno != 0 && ShmId < 0) {
-	    sprintf(message, "decodeEms: could not create shared memory, error %s, errno = %d, shmid = %d", strerror(errno), errno, ShmId);
-	    LOGERR(message);
-	    exit (errno);
-	}
-    }
-
-    emsPtr = shmat(ShmId, NULL, 0);
-    sprintf(message,
-	    "%s: attached shared memory, shmid = %d, ptr = %x",
-	    DaemonName, ShmId, (int)emsPtr);
-    LOGIT(message);
-
-    if (emsPtr != (void *) -1) {
-        // init status vars
-        emsPtr->heartbeatDecode = time(NULL);
-    } else {
-        sprintf(message,  "%s: could not attach shared memory at line %d, errno = %d (%s)",
-                DaemonName, __LINE__, errno, strerror(errno));
-        LOGERR(message);
-        _exit(1);
     }
 
     // clear receive buffer    
