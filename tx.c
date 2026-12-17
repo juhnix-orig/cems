@@ -19,7 +19,8 @@
 #include "emsSerio.h"
 #include "rx.h"
 #include "crc.h"
-#include "emsCommandQueue.h"
+#include "emsResult.h"
+#include "tx.h"
 
 extern int allow_writes;
 uint8_t tx_buf[MAX_PACKET_SIZE];
@@ -29,6 +30,39 @@ static int tx_data_echo_ok = 0;
 extern size_t read_expected_len;
 extern unsigned read_requested;
 extern uint8_t client_id;
+
+/* Owned exclusively by the serial receive thread. A terminal result is
+ * consumed once, even if a diagnostic late reply arrives afterwards. */
+static emsResult pending;
+
+void command_result(emsResultStatus status, const uint8_t *data, size_t len)
+{
+    if (!pending.id) return; /* v1 requests have no return channel */
+    emsResult r = pending;
+    pending.id = 0;
+    if (len > sizeof r.data || (len && !data)) {
+        status = EMS_RES_INVALID;
+        len = 0;
+    }
+    r.status = status;
+    r.len = (uint8_t)len;
+    if (len) memcpy(r.data, data, len);
+    /* No wait for the requester; absent/full socket is not a bus failure. */
+    (void)emsResultPublish(&r);
+}
+
+static void begin_result(uint64_t id, size_t len)
+{
+    pending = (emsResult){.id=id};
+    if (!id || (len != 6 && len != 8)) return;
+    pending.dest = tx_buf[1] & 0x7f;
+    pending.offset = tx_buf[3];
+    pending.type = tx_buf[2];
+    if (tx_buf[2] == 0xff && len == 8) {
+        unsigned i = (tx_buf[1] & 0x80) ? 5 : 4;
+        pending.type = (uint16_t)(((unsigned)tx_buf[i]+1)*256u + tx_buf[i+1]);
+    }
+}
 
 /* Keep RX at 9600 8N1 while asserting the UART break condition.
  * Linux userspace timing is not hard realtime: verify on the actual bus. */
@@ -233,17 +267,21 @@ void handle_poll(void) {
         release_poll();
         return;
     }
-    uint64_t now;
-    if ((n != 6+(ssize_t)EMS_CMD_TRAILER && n != 8+(ssize_t)EMS_CMD_TRAILER) ||
-        emsCmdClock(&now)<0 || !emsCmdFresh(tx_buf+n-EMS_CMD_TRAILER,now)) {
+    uint64_t id;
+    int parsed = emsRequestParse(tx_buf, (size_t)n, &tx_len, &id);
+    begin_result(id, tx_len);
+    if (parsed) {
         LOGERR("EMS command: expired or invalid queue record; discarded");
-        release_poll(); return;
+        release_poll();
+        command_result(parsed == -ETIMEDOUT ? EMS_RES_EXPIRED : EMS_RES_REJECTED, NULL, 0);
+        return;
     }
-    tx_len = (size_t)n-EMS_CMD_TRAILER;
     if (tx_len < 6 || tx_buf[0] != client_id ||
         (tx_buf[1] & 0x7f) < 8 || (tx_buf[1] & 0x7f) == client_id) {
         LOGERR("EMS command: invalid queued frame discarded");
-        release_poll(); return;
+        release_poll();
+        command_result(EMS_RES_REJECTED, NULL, 0);
+        return;
     }
     read_request = (tx_buf[1] & 0x80) != 0;
     hdr = tx_buf[2] == 0xff ? 6u : 4u;
@@ -251,7 +289,9 @@ void handle_poll(void) {
                           tx_buf[4] > MAX_PACKET_SIZE - hdr - 1)) ||
         (!read_request && (tx_len != hdr + 2 || !allow_writes))) {
         LOGERR("EMS command: invalid request or writes disabled; discarded");
-        release_poll(); return;
+        release_poll();
+        command_result(EMS_RES_REJECTED, NULL, 0);
+        return;
     }
 
     tx_buf[tx_len - 1] = calc_crc(tx_buf, (ssize_t)tx_len);
@@ -284,6 +324,7 @@ void handle_poll(void) {
     if (!tx_ok) {
         LOGERR("EMS command: TX failed; result unknown, no automatic retry");
         disable_active_bus();
+        command_result(EMS_RES_TX_UNKNOWN, NULL, 0);
         return;
     }
 }

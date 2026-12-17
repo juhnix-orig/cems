@@ -16,7 +16,6 @@
 #include "queue.h"
 #include "tx.h"
 #include "crc.h"
-void release_poll(void);
 
 size_t rx_len;
 uint8_t rx_buf[MAX_PACKET_SIZE];
@@ -149,16 +148,22 @@ void rx_done() {
         if (state == WROTE && rx_len == 1 && (rx_buf[0] == 1 || rx_buf[0] == 4)) {
             if (rx_buf[0] == 1) { LOGIT("EMS command: ACK 01 (read back parameter separately)"); }
             else { LOGERR("EMS command: NACK 04 (rejected)"); }
-            release_poll(); return;
+            release_poll();
+            command_result(rx_buf[0] == 1 ? EMS_RES_ACK : EMS_RES_NACK, NULL, 0);
+            return;
         }
         if (state == READ && rx_len >= read_expected_len + 1 &&
             !memcmp(read_expected, rx_buf, read_expected_len)) {
             size_t bytes = rx_len - read_expected_len - 1;
+            emsResultStatus result;
             if (calc_crc(rx_buf, (ssize_t)rx_len) != rx_buf[rx_len - 1] || bytes > read_requested) {
+                result = EMS_RES_INVALID;
                 LOGERR("EMS command: invalid read response (CRC/length)");
             } else if (!bytes) {
+                result = EMS_RES_EMPTY;
                 LOGERR("EMS command: empty read response (unsupported or no data)");
             } else {
+                result = EMS_RES_READ;
                 int pos = snprintf(message, sizeof message, "EMS command: READ OK src=%02X type=", (unsigned)rx_buf[0]);
                 if (read_expected_len == 6)
                     pos += snprintf(message + pos, sizeof message - (size_t)pos, "%04X", ((unsigned)rx_buf[4]+1u)*256u+rx_buf[5]);
@@ -169,11 +174,14 @@ void rx_done() {
                     pos += snprintf(message + pos, sizeof message - (size_t)pos, " %02X", (unsigned)rx_buf[i]);
                 LOGIT(message);
             }
-            release_poll(); return;
+            release_poll();
+            command_result(result, rx_buf + read_expected_len, result == EMS_RES_READ ? bytes : 0);
+            return;
         }
         /* A new poll or unrelated traffic superseded the transaction.
          * Never retry or claim success; never release someone else's bus. */
         LOGERR("EMS command: expected response missing; result unknown");
+        command_result(EMS_RES_RESPONSE_UNKNOWN, NULL, 0);
         state = RELEASED;
     }
 
