@@ -7,68 +7,7 @@
 #include "defines.h"
 #include "emsResult.h"
 
-/* One callback invocation = one queued request + one private reply endpoint.
- * This does not change the EMS frame builders or the v1 queue sender. */
-struct waiting_command {
-    const char *queue;
-    unsigned timeout_ms;
-    int queued;
-    emsResult reply;
-    uint8_t expected;
-    int reading;
-    int verify_write_only;
-};
-
-static int wait_command(void *ctx, const uint8_t *frame, size_t n)
-{
-    struct waiting_command *w = ctx;
-    emsResultClient client;
-    struct mq_attr attr;
-    uint8_t msg[MAX_PACKET_SIZE];
-    int rc;
-    w->queued = 0;
-    w->reply = (emsResult){0};
-    if (n != 6 && n != 8) return -EINVAL;
-    w->reading = !!(frame[1] & 0x80);
-    if (w->reading && w->verify_write_only) return -EINVAL;
-    uint16_t type = frame[2];
-    if (n == 8) {
-        unsigned i = w->reading ? 5 : 4;
-        type = (uint16_t)(((unsigned)frame[i]+1)*256u + frame[i+1]);
-    }
-    w->expected = frame[n-2];
-    rc = emsResultOpen(&client);
-    if (rc) return rc;
-    w->reply.id = client.id;
-    w->reply.dest = frame[1] & 0x7f;
-    w->reply.type = type;
-    w->reply.offset = frame[3];
-    mqd_t q = mq_open(w->queue, O_WRONLY | O_NONBLOCK);
-    if (q == (mqd_t)-1) { rc = -errno; goto done; }
-    if (mq_getattr(q, &attr) < 0) rc = -errno;
-    else if (attr.mq_msgsize != MAX_PACKET_SIZE) rc = -EPROTO;
-    else {
-        memcpy(msg, frame, n);
-        rc = emsRequestV2Stamp(msg+n, client.id);
-        if (!rc && mq_send(q, (const char *)msg, n+EMS_REQUEST_V2_TRAILER, 0) < 0)
-            rc = -errno;
-    }
-    mq_close(q);
-    if (!rc) {
-        w->queued = 1;
-        emsResult r;
-        /* The supplied emsSerio.service runs as root. */
-        rc = emsResultWait(&client, 0, w->timeout_ms, &r);
-        if (!rc && (r.dest != w->reply.dest || r.type != type || r.offset != frame[3] ||
-            (w->reading && (r.status == EMS_RES_ACK || r.status == EMS_RES_NACK)) ||
-            (!w->reading && (r.status == EMS_RES_READ || r.status == EMS_RES_EMPTY)) ||
-            (w->reading && r.len > frame[4]))) rc = -EPROTO;
-        if (!rc) w->reply = r;
-    }
-done:
-    emsResultClose(&client);
-    return rc;
-}
+#include "emsTransaction.h"
 
 static void show_result(const emsResult *r, const char *status, int json,
                         int ack, int expected, int error)
@@ -143,7 +82,8 @@ int main(int argc, char **argv)
     int min_dhw_explicit=0;
     int waiting=0, verify=0, json=0;
     unsigned timeout_ms=12000;
-    struct waiting_command w={0};
+    emsTransaction w;
+    emsTransactionInit(&w, NULL, 12000, 0);
     unsigned a=0,b=0,d=0,e=0;
     emsCmd c={.send=preview,.writes_enabled=1};
     char qname[MAXNAME];
@@ -177,8 +117,9 @@ int main(int argc, char **argv)
         if(!memchr(qname,0,sizeof qname) || qname[0]!='/') { fprintf(stderr,"Invalid TX queue name\n"); return 1; }
         c.send=emsCmdQueue; c.context=qname; c.writes_enabled=live==2;
         if (waiting) {
-            w.queue=qname; w.timeout_ms=timeout_ms; w.verify_write_only=verify;
-            c.send=wait_command; c.context=&w;
+            emsTransactionInit(&w, qname, timeout_ms, 0);
+            w.verify_write_only=verify;
+            c.send=emsTransactionWaitCommand; c.context=&w;
         }
     } else {
         if(!c.max_flow) c.max_flow=90;

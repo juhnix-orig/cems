@@ -13,16 +13,14 @@ LIBDIR = /usr/local/lib
 LDFLAGS=-lrt -lpthread -L  ${LIBDIR}  -lMsbClientC -ljson-c -luuid
 SEROBJS = emsResult.o crc.o emsSerio.o queue.o rx.o serial.o tx.o configure.o parser/parser.a
 DECODEOBJS = emsDecode.o configure.o parser/parser.a
-CMDOBJS = emsResult.o emsCommand.o emsCommandOps.o configure.o parser/parser.a
+CMDOBJS = emsTransaction.o emsResult.o emsCommand.o emsCommandOps.o configure.o parser/parser.a
 MONOBJS = emsMonitor.o emsCommandOps.o itoa.o
 MQTTOBJS = emsMqtt.o configure.o mqtt.o parser/parser.a
 MSBOBJS = emsMsb.o configure.o msb.o parser/parser.a
 INFLUXOBJS = emsInflux.o influxOps.o configure.o parser/parser.a
 SYSTEMDFILES = emsInflux.service  emsDecode.service  emsMqtt.service  emsMsb.service  emsSerio.service  ems.service
 SVNDEV := -D'SVN_REV="$(shell svnversion -n .)"'
-GITDEV := -D'GIT_VERSION="$(shell git describe --tags --always --dirty)"'
-#CFLAGS+= $(SVNDEV)
-CFLAGS+= $(GITDEV)
+CFLAGS+= $(SVNDEV)
 CFLAGS+=-I /usr/local/include
 BINDIR = /usr/local/bin
 CONFDIR = /usr/local/etc
