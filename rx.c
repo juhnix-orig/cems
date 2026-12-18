@@ -26,6 +26,13 @@ size_t read_expected_len;
 unsigned read_requested;
 struct timeval got_bus;
 
+/* TX echo checking may have consumed part of an incoming telegram.
+ * Drop everything through the next complete BREAK before accepting polls. */
+static int resync_needed;
+void rx_resynchronize(void) {
+    resync_needed = 1;
+}
+
 int rx_wait() {
     fd_set rfds;
     struct timeval tv;
@@ -39,7 +46,7 @@ int rx_wait() {
 }
 
 /* A BREAK is represented by PARMRK as FF 00 00, not an ACK.
- * Bound the entire read to 10 ms; stop at the first mismatch. */
+ * Bound the entire read to 40 ms; stop at the first mismatch. */
 int rx_break(void) {
     static const uint8_t expected[] = {0xff, 0x00, 0x00};
     struct timespec start, now;
@@ -106,22 +113,27 @@ void rx_packet(int *abort) {
             }
             parity = 0;
             if (c != 0xFF) {
-                // Cannot be... Ignore that character.
+                // Invalid PARMRK sequence: never interpret this as a poll.
+                parity_errors++;
                 continue;
             }
         }
 	if (parity == 2) {
 	    if (c == 0x00) {
 		// BREAK: end of telegram
-		if (overflow)
-		    rx_len = 0;
-		
-		return;
+                if (overflow || resync_needed || parity_errors)
+                    rx_len = 0;
+                if (resync_needed) {
+                    resync_needed = 0;
+                    LOGIT("EMS: RX resynchronized at BREAK");
+                }
+                return;
 	    }
 	    parity_errors++;
 	    parity = 0;
 	}
 	
+        if (resync_needed) continue;
         // Discard all character above the message limit and warn.
 	if (rx_len >= MAX_PACKET_SIZE) {
 	    if (!overflow) {
@@ -202,8 +214,8 @@ void rx_done() {
                 stats.rx_mac_errors++;
             }
             if (client_id && polled_id == client_id) {
-                // The ACK is for us after a write command. We can send another message.
-                handle_poll();
+                // Only an explicit fresh poll may start another transaction.
+                state = RELEASED;
             } else {
                 state = ASSIGNED;
             }
@@ -304,9 +316,6 @@ void rx_done() {
 	    LOGERR(message);
             stats.rx_format++;
             return;
-        }
-        if (client_id && polled_id == client_id) {
-            handle_poll();
         }
     } else if (state == WROTE) {
         sprintf(message, "Received package from 0x%02hhx when waiting for write ACK", rx_buf[0]);

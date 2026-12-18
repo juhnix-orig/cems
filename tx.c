@@ -20,16 +20,24 @@
 #include "rx.h"
 #include "crc.h"
 #include "emsResult.h"
+#include "emsCommandQueue.h"
 #include "tx.h"
 
 extern int allow_writes;
 uint8_t tx_buf[MAX_PACKET_SIZE];
 size_t tx_len;
 static int tx_enabled = 1;
-static int tx_data_echo_ok = 0;
+/* Recovery is owned by the RX thread, just like pending/state. */
+#define TX_RECOVERY_MIN_MS UINT64_C(1000)
+#define TX_RECOVERY_MAX_MS UINT64_C(30000)
+static uint64_t recovery_start_ms;
+static uint64_t recovery_delay_ms;
+static uint64_t recovery_cutoff_ms;
+static int recovery_clock_ok;
+static int recovery_cutoff_valid;
 extern size_t read_expected_len;
 extern unsigned read_requested;
-extern uint8_t client_id;
+extern uint8_t client_id, polled_id;
 
 /* Owned exclusively by the serial receive thread. A terminal result is
  * consumed once, even if a diagnostic late reply arrives afterwards. */
@@ -48,7 +56,14 @@ void command_result(emsResultStatus status, const uint8_t *data, size_t len)
     r.len = (uint8_t)len;
     if (len) memcpy(r.data, data, len);
     /* No wait for the requester; absent/full socket is not a bus failure. */
-    (void)emsResultPublish(&r);
+    int rc = emsResultPublish(&r);
+    if (rc) {
+        char message[MAXPATH];
+        snprintf(message, sizeof message,
+                 "EMS command: result delivery failed id=%016" PRIx64 " status=%s: %s (%d)",
+                 r.id, emsResultName(r.status), strerror(-rc), -rc);
+        LOGERR(message);
+    }
 }
 
 static void begin_result(uint64_t id, size_t len)
@@ -143,11 +158,27 @@ static int tx_break(struct break_sample *t) {
     return 0;
 }
 
-static void disable_active_bus(void) {
+/* A failed echo leaves the stream boundary and bus ownership uncertain.
+ * Do not release or repeat this transaction. Rejoin only after a fresh poll. */
+static void suspend_active_bus(void) {
+    char message[MAXPATH];
     tx_enabled = 0;
-    allow_writes = 0;
-    //state = RELEASED;
-    LOGERR("EMS: active TX disabled; passive RX remains active");
+    state = RELEASED;
+    polled_id = 0;
+    rx_resynchronize();
+    if (!recovery_delay_ms) recovery_delay_ms = TX_RECOVERY_MIN_MS;
+    else if (recovery_delay_ms < TX_RECOVERY_MAX_MS) {
+        recovery_delay_ms *= 2;
+        if (recovery_delay_ms > TX_RECOVERY_MAX_MS)
+            recovery_delay_ms = TX_RECOVERY_MAX_MS;
+    }
+    recovery_clock_ok = emsCmdClock(&recovery_start_ms) == 0;
+    snprintf(message, sizeof message,
+             "EMS: active TX suspended; passive RX remains active; recovery backoff=%" PRIu64 " ms",
+             recovery_delay_ms);
+    LOGERR(message);
+    if (!recovery_clock_ok) { LOGERR("EMS: recovery clock unavailable; TX remains suspended"); }
+    /* allow_writes is the configured -w permission, not a recovery flag. */
 }
 
 /* Short echo deadline: never spend 200 ms waiting on an occupied EMS bus. */
@@ -161,7 +192,6 @@ ssize_t tx_packet(uint8_t *msg, size_t len) {
     size_t i;
     uint8_t echo;
 
-    tx_data_echo_ok = 0;
     print_packet(1, LOG_PACKET, msg, len);
 
     // Write the message by character while checking the echoed characters from the MASTER_ID
@@ -202,7 +232,7 @@ ssize_t tx_packet(uint8_t *msg, size_t len) {
                 return(i);
             }
             sprintf(message, "RD 0x%02hhx", echo);
-	    LOGIT(message);
+            if (Debug) { LOGIT(message); }
             if (echo != 0xff) {
                 sprintf(message, "TX fail: parity escaping expected 0xff but got 0x%02x", echo);
 		LOGERR(message);
@@ -210,7 +240,6 @@ ssize_t tx_packet(uint8_t *msg, size_t len) {
             }
         }
     }
-    tx_data_echo_ok = 1;
     
     struct break_sample *t = &trace[trace_next % 4];
     memset(t, 0, sizeof *t);
@@ -237,13 +266,66 @@ void release_poll(void) {
     if (client_id && tx_enabled) {
         if (tx_packet(&client_id, 1) != 1) {
             LOGERR("EMS command: bus release failed");
-            disable_active_bus();
+            suspend_active_bus();
         }
     }
 
     state = RELEASED;
 }
 
+
+/* The queue record has already passed emsRequestParse; both trailers store
+ * the creation timestamp as little-endian uint64 at frame_len + 2. */
+static int queued_before_recovery(void) {
+    if (!recovery_cutoff_valid) return 0;
+    uint64_t stamp = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        stamp |= (uint64_t)tx_buf[tx_len + 2 + i] << (8 * i);
+    return stamp <= recovery_cutoff_ms;
+}
+
+/* Reject at most one waiting request per recovery poll, AFTER any probe.
+ * No waiting, no queue unlink, and no EMS command is transmitted here. */
+static void reject_recovery_request(void) {
+    ssize_t n = mq_receive(tx_queue, (char *)tx_buf, sizeof tx_buf, NULL);
+    if (n < 0) {
+        if (errno != EAGAIN && errno != EINTR) { LOGERR("EMS TX queue read failed during recovery"); }
+        return;
+    }
+    uint64_t id;
+    int parsed = emsRequestParse(tx_buf, (size_t)n, &tx_len, &id);
+    begin_result(id, tx_len);
+    LOGERR("EMS command: discarded during TX recovery; not sent");
+    command_result(parsed == -ETIMEDOUT ? EMS_RES_EXPIRED : EMS_RES_REJECTED, NULL, 0);
+}
+
+/* Called exclusively for a complete new poll addressed to client_id.
+ * Probe only with our own one-byte poll release, never a queued command. */
+static void recover_poll(void) {
+    uint64_t now;
+    state = RELEASED;
+    if (emsCmdClock(&now) == 0) {
+        if (!recovery_clock_ok) {
+            recovery_start_ms = now;
+            recovery_clock_ok = 1;
+        }
+        if (now >= recovery_start_ms && now - recovery_start_ms >= recovery_delay_ms) {
+            if (tx_packet(&client_id, 1) != 1) {
+                LOGERR("EMS: recovery poll release failed");
+                suspend_active_bus();
+            } else if (emsCmdClock(&recovery_cutoff_ms) != 0) {
+                suspend_active_bus();
+            } else {
+                recovery_cutoff_valid = 1;
+                recovery_delay_ms = 0;
+                tx_enabled = 1;
+                LOGIT("EMS: active TX recovered; old queued requests will be discarded");
+                return; /* process only new polls after successful probe */
+            }
+        }
+    }
+    reject_recovery_request();
+}
 
 /* The queue contract is exactly one complete frame with a CRC placeholder.
  * Plus queue trailer containing creation time. No BREAK byte, no device
@@ -257,8 +339,8 @@ void handle_poll(void) {
 	return;
 
     if (!tx_enabled) {
-	state = ASSIGNED;
-	return;
+        recover_poll();
+        return;
     }
     
     n = mq_receive(tx_queue, (char *)tx_buf, sizeof tx_buf, NULL);
@@ -274,6 +356,12 @@ void handle_poll(void) {
         LOGERR("EMS command: expired or invalid queue record; discarded");
         release_poll();
         command_result(parsed == -ETIMEDOUT ? EMS_RES_EXPIRED : EMS_RES_REJECTED, NULL, 0);
+        return;
+    }
+    if (queued_before_recovery()) {
+        LOGERR("EMS command: queued before TX recovery completed; not sent");
+        release_poll();
+        command_result(EMS_RES_REJECTED, NULL, 0);
         return;
     }
     if (tx_len < 6 || tx_buf[0] != client_id ||
@@ -299,7 +387,14 @@ void handle_poll(void) {
     ssize_t sent = tx_packet(tx_buf, tx_len);
     int tx_ok = (sent == (ssize_t)tx_len);
 
-    if (read_request && (tx_ok || tx_data_echo_ok)) {
+    if (!tx_ok) {
+        LOGERR("EMS command: TX failed; result unknown, no automatic retry");
+        suspend_active_bus();
+        command_result(EMS_RES_TX_UNKNOWN, NULL, 0);
+        return;
+    }
+
+    if (read_request) {
 
         read_expected[0] = tx_buf[1] & 0x7f;
         read_expected[1] = client_id;
@@ -315,16 +410,7 @@ void handle_poll(void) {
         read_requested = tx_buf[4];
         state = READ;
 
-    } else if (tx_ok) {
-        state = WROTE;
     } else {
-        state = RELEASED;
-    }
-
-    if (!tx_ok) {
-        LOGERR("EMS command: TX failed; result unknown, no automatic retry");
-        disable_active_bus();
-        command_result(EMS_RES_TX_UNKNOWN, NULL, 0);
-        return;
+        state = WROTE;
     }
 }

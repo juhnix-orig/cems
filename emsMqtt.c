@@ -6,9 +6,11 @@
 #define _POSIX_C_SOURCE 200809L
 #include <stdbool.h>
 #include <signal.h>
+#include <fcntl.h>
 #include <string.h>
 #include <mosquitto.h>
 #include "ems.h"
+#include "emsMqttControl.h"
 
 // forward declarations
 
@@ -188,12 +190,14 @@ int main (int argc, char** argv) {
 	//If we cant find the directory we exit with failure.
 	//if ((chdir("/")) < 0) { exit(EXIT_FAILURE); }
 	
-	//Close Standard File Descriptors
-	close(STDIN_FILENO);
-	close(STDOUT_FILENO);
-	close(STDERR_FILENO);
+	// Keep standard FDs occupied: config parser uses stdout; MQTT opens sockets.
+	int nullfd = open("/dev/null", O_RDWR);
+	if (nullfd < 0 || dup2(nullfd, STDIN_FILENO) < 0 ||
+	    dup2(nullfd, STDOUT_FILENO) < 0 || dup2(nullfd, STDERR_FILENO) < 0)
+	    _exit(1);
+	if (nullfd > STDERR_FILENO) close(nullfd);
 
-	sprintf(message, "%s: closed stdin, stdout and stderr", DaemonName);
+	sprintf(message, "%s: redirected stdin, stdout and stderr to /dev/null", DaemonName);
 	LOGIT(message);
     } // daemon mode
     else {
@@ -210,6 +214,11 @@ int main (int argc, char** argv) {
     result = mosquitto_lib_init();
     sprintf(message,"initialized mosquitto lib, result = %d", result);
     LOGIT(message);
+    if (result == MOSQ_ERR_SUCCESS) {
+        int controlResult = emsMqttControlStart(emsPtr->broker, emsPtr->port,
+                                               emsPtr->cert, emsPtr->txqueue);
+        if (controlResult < 0) { LOGERR("MQTT control unavailable; telemetry continues"); }
+    }
     result = initMosquitto(emsPtr);
     sprintf(message,"initialized mosquitto, result = %d", result);
     LOGIT(message);

@@ -7,3 +7,7 @@ emsMsb
 emsSerio
 emsInflux
 parser/parser.a
+*.d
+.gitignore
+*.log
+*.patch
