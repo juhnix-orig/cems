@@ -342,6 +342,39 @@ int main (int argc, char** argv) {
 		
 	sprintf(value, "%d", emsPtr->loadingPump);
 	mqttPublish(emsPtr, "ems/loadingPump", value, 1, false);
+
+        // RC310 HC1: no new values before a valid monitor fragment has arrived.
+        // Stop publishing stale values so subscribers can detect loss of data.
+        const time_t hcNow = time(NULL);
+        const time_t hcFreshSeconds = 300;
+        if (emsPtr->hcModeUpdated > 0 && hcNow >= emsPtr->hcModeUpdated &&
+            hcNow - emsPtr->hcModeUpdated <= hcFreshSeconds) {
+            sprintf(value, "%d", emsPtr->autoMode);
+            mqttPublish(emsPtr, "ems/autoMode", value, 1, false);
+            sprintf(value, "%d", emsPtr->ecoMode);
+            mqttPublish(emsPtr, "ems/ecoMode", value, 1, false);
+        }
+        if (emsPtr->roomSetUpdated > 0 && hcNow >= emsPtr->roomSetUpdated &&
+            hcNow - emsPtr->roomSetUpdated <= hcFreshSeconds) {
+            sprintf(value, "%.1f", emsPtr->roomSetTemperature);
+            mqttPublish(emsPtr, "ems/roomSetTemperature", value, 1, false);
+        }
+        if (emsPtr->roomTargetUpdated > 0 && hcNow >= emsPtr->roomTargetUpdated &&
+            hcNow - emsPtr->roomTargetUpdated <= hcFreshSeconds) {
+            sprintf(value, "%.1f", emsPtr->roomTargetTemperature);
+            mqttPublish(emsPtr, "ems/roomTargetTemperature", value, 1, false);
+        }
+        if (emsPtr->roomNextUpdated > 0 && hcNow >= emsPtr->roomNextUpdated &&
+            hcNow - emsPtr->roomNextUpdated <= hcFreshSeconds) {
+            sprintf(value, "%.1f", emsPtr->roomNextTemperature);
+            mqttPublish(emsPtr, "ems/roomNextTemperature", value, 1, false);
+        }
+        if (emsPtr->roomSwitchUpdated > 0 && hcNow >= emsPtr->roomSwitchUpdated &&
+            hcNow - emsPtr->roomSwitchUpdated <= hcFreshSeconds) {
+            sprintf(value, "%d", emsPtr->roomNextSwitch);
+            mqttPublish(emsPtr, "ems/roomNextSwitch", value, 1, false);
+        }
+
 	
 	sprintf(value, "%d", emsPtr->power);
 	mqttPublish(emsPtr, "ems/power", value, 1, false);

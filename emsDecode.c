@@ -7,6 +7,7 @@
 
 #include "ems.h"
 #include "emsDevices.h"
+#include "crc.h"
 
 #define LEN 8192
 
@@ -30,6 +31,93 @@ static inline int16_t emsGetS16(const uint8_t *data)
     return (int16_t)emsGetU16(data);
 }
 
+
+// EMS+ RC310 HC1 monitor (0x02A5, wire type 01 A5).
+// The RX queue contains the six-byte header, payload and trailing CRC.
+// Return a field only if ALL its bytes are present in this fragment.
+static const uint8_t *rc310Field(const uint8_t *frame, int len,
+                                 unsigned offset, unsigned width)
+{
+    const unsigned start = frame[3];
+    const unsigned count = (unsigned)(len - 7);
+    if (offset < start || width > count || offset - start > count - width)
+        return NULL;
+    return frame + 6 + offset - start;
+}
+
+static void decodeRC310Monitor(uint8_t *frame, int len)
+{
+    const uint8_t *field;
+    static int lastMode = -1;
+    const time_t now = time(NULL);
+    char message[MAXPATH];
+
+    if (len < 8 || len > 32 || (frame[1] & 0x80))
+        return; // no data, oversized frame or read request
+    if (calc_crc(frame, len) != frame[len - 1]) {
+        LOGERR("RC310: invalid CRC in HC1 monitor");
+        return;
+    }
+
+    field = rc310Field(frame, len, 0, 2);
+    if (field && emsGetU16(field) != 0x8000)
+        emsPtr->tempInside = emsGetS16(field) / 10.0f;
+
+    field = rc310Field(frame, len, 10, 1);
+    if (field && *field != 0xff) {
+        const int mode = *field & 0x03;
+        emsPtr->autoMode = (mode & 0x01) != 0;
+        emsPtr->ecoMode = (mode & 0x02) == 0;
+        emsPtr->hcModeUpdated = now;
+        if (Debug || mode != lastMode) {
+            snprintf(message, sizeof(message),
+                     "RC310 HC1: status=%02X auto=%d eco=%d",
+                     (unsigned)*field, (mode & 0x01) != 0, emsPtr->ecoMode);
+            LOGIT(message);
+        }
+        lastMode = mode;
+    } else if (field) {
+        emsPtr->hcModeUpdated = 0;
+    }
+
+    field = rc310Field(frame, len, 3, 1);
+    if (field) {
+        if (*field != 0xff) emsPtr->roomTargetTemperature = *field / 2.0f;
+        emsPtr->roomTargetUpdated = *field == 0xff ? 0 : now;
+    }
+    field = rc310Field(frame, len, 6, 1);
+    if (field) {
+        if (*field != 0xff) emsPtr->roomSetTemperature = *field / 2.0f;
+        emsPtr->roomSetUpdated = *field == 0xff ? 0 : now;
+    }
+    field = rc310Field(frame, len, 7, 1);
+    if (field) {
+        if (*field != 0xff) emsPtr->roomNextTemperature = *field / 2.0f;
+        emsPtr->roomNextUpdated = *field == 0xff ? 0 : now;
+    }
+    field = rc310Field(frame, len, 8, 2);
+    if (field) {
+        const unsigned minutes = emsGetU16(field);
+        if (minutes <= 1440) emsPtr->roomNextSwitch = (int)minutes;
+        emsPtr->roomSwitchUpdated = minutes <= 1440 ? now : 0;
+    }
+
+    // Keep these values separate from the boiler setTemperature.
+    if (Debug) {
+        const uint8_t *target = rc310Field(frame, len, 3, 1);
+        const uint8_t *selected = rc310Field(frame, len, 6, 1);
+        const uint8_t *next = rc310Field(frame, len, 7, 1);
+        const uint8_t *minutes = rc310Field(frame, len, 8, 2);
+        snprintf(message, sizeof(message),
+                 "RC310 HC1: offset=%u target=%.1f selected=%.1f next=%.1f switch=%d min (-1=absent)",
+                 (unsigned)frame[3],
+                 target && *target != 0xff ? *target / 2.0 : -1.0,
+                 selected && *selected != 0xff ? *selected / 2.0 : -1.0,
+                 next && *next != 0xff ? *next / 2.0 : -1.0,
+                 minutes && emsGetU16(minutes) <= 1440 ? (int)emsGetU16(minutes) : -1);
+        LOGIT(message);
+    }
+}
 
 int main(int argc , char *argv[])
 {
@@ -109,6 +197,11 @@ int main(int argc , char *argv[])
     if (emsPtr != (void *) -1) {
         // init status vars
         emsPtr->heartbeatDecode = time(NULL);
+        emsPtr->hcModeUpdated = 0;
+        emsPtr->roomTargetUpdated = 0;
+        emsPtr->roomSetUpdated = 0;
+        emsPtr->roomNextUpdated = 0;
+        emsPtr->roomSwitchUpdated = 0;
 	sprintf(message,
 		"%s: attached shared memory, shmid = %d, ptr = %x",
 		DaemonName, ShmId, (int)emsPtr);
@@ -502,20 +595,13 @@ int main(int argc , char *argv[])
 		    break;
 		case 0xff:
 		    // ems+
-		    if (buff[3] == 0x0 && buff[4] ==  0x1) {
+                    if (len >= 7 && (uint8_t)buff[4] == 0x01 &&
+                        (uint8_t)buff[5] == 0xa5) {
+                        decodeRC310Monitor((uint8_t *)buff, len);
+                        break;
+                    }
+		    if (len >= 7 && buff[3] == 0x0 && buff[4] ==  0x1) {
 			switch(buff[5]) {
-			case 0xa5:
-			    // indoor temp at byte 6/7 [0.1°C]
-			    intval = (int)(256 * buff[6] + buff[7]);
-			    temp = (float)intval / 10.0;
-			    emsPtr->tempInside = temp;
-			    sprintf(message2, "indoor temp %0.2f", temp);
-			    snprintf(message, MAXPATH - strlen(message2),
-				     " from RC310: (ems+)RC310-Heizkreise (%02x): %s",
-				     buff[5], message2);
-			    if (Debug)
-				LOGIT(message);
-			    break;
 			default:
 			    sprintf(message, " from RC310: undecoded message (%02x) ems+ (%d bytes): ",
 				    buff[5], len);

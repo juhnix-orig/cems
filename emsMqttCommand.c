@@ -11,7 +11,8 @@
 
 static const char *const names[]={"identify","hc","dhw-read","dhw-read-low","dhw-params",
     "dhw-monitor","dhw-mode","flow-read","comfort","eco","temporary","manual-temp",
-    "clear","auto","manual","dhw-temp","dhw-temp-low","dhw-mode","max-flow"};
+    "clear","auto","manual","dhw-temp","dhw-temp-low","dhw-mode","max-flow",
+    "program-read","program","schedule-read","schedule-write","schedule-clear"};
 const char *emsMqttOpName(emsMqttOp op)
 { return (unsigned)op<sizeof names/sizeof *names?names[op]:"unknown"; }
 void emsMqttDefaults(emsMqttLimits *l)
@@ -23,6 +24,7 @@ int emsMqttLimitsValid(const emsMqttLimits *l)
 {
     return (l->writes_enabled==0||l->writes_enabled==1) &&
         (l->max_flow_enabled==0||l->max_flow_enabled==1) &&
+        (l->schedule_writes_enabled==0||l->schedule_writes_enabled==1) &&
         l->hc_min>=10 && l->hc_max<=60 && l->hc_min<=l->hc_max &&
         l->dhw_min>=40 && l->dhw_min<=l->dhw_max && l->dhw_max<=60 &&
         l->dhw_low_min>=35 && l->dhw_low_min<=l->dhw_max &&
@@ -38,9 +40,20 @@ static int safe_id(const char *s, size_t n)
     }
     return 1;
 }
-static int is_hc(emsMqttOp op) { return op==MC_HC || (op>=MC_COMFORT && op<=MC_MANUAL); }
+static int is_hc(emsMqttOp op) { return op==MC_HC || (op>=MC_COMFORT && op<=MC_MANUAL) || op>=MC_PROGRAM_READ; }
 static int is_temp(emsMqttOp op) { return op>=MC_COMFORT && op<=MC_MANUAL_TEMP; }
-static int is_write(emsMqttOp op) { return op>=MC_COMFORT; }
+static int is_write(emsMqttOp op) { return (op>=MC_COMFORT && op<=MC_MAX_FLOW) || op==MC_PROGRAM || op==MC_SCHEDULE_WRITE || op==MC_SCHEDULE_CLEAR; }
+static int uint_field(struct json_object *obj,const char *key,unsigned *out,unsigned min,unsigned max,int required)
+{
+    struct json_object *v=NULL;
+    int present=json_object_object_get_ex(obj,key,&v);
+    if (!required) return present ? -1 : 0;
+    if (!present || !json_object_is_type(v,json_type_int)) return -1;
+    int64_t n=json_object_get_int64(v);
+    if (n<(int64_t)min || n>(int64_t)max) return -1;
+    *out=(unsigned)n;
+    return 0;
+}
 const char *emsMqttParse(const void *payload, size_t len, const emsMqttLimits *l, emsMqttRequest *r)
 {
     *r=(emsMqttRequest){0};
@@ -69,7 +82,7 @@ const char *emsMqttParse(const void *payload, size_t len, const emsMqttLimits *l
     memcpy(r->id,json_object_get_string(id),(size_t)json_object_get_string_len(id));
     json_object_object_foreach(obj,k,v) {
         (void)v;
-        if (strcmp(k,"id") && strcmp(k,"command") && strcmp(k,"hc") && strcmp(k,"value") && strcmp(k,"verify")) {
+        if (strcmp(k,"id") && strcmp(k,"command") && strcmp(k,"hc") && strcmp(k,"value") && strcmp(k,"verify") && strcmp(k,"program") && strcmp(k,"format") && strcmp(k,"day") && strcmp(k,"slot") && strcmp(k,"minutes")) {
             err="INVALID_ARGUMENT"; goto out;
         }
     }
@@ -88,18 +101,26 @@ const char *emsMqttParse(const void *payload, size_t len, const emsMqttLimits *l
     if(have_hc!=is_hc(r->op) || (have_hc && (!json_object_is_type(hc,json_type_int)||json_object_get_int64(hc)!=1))) goto out;
     if(have_hc) r->hc=1; /* HC1 is the only hardware-tested circuit */
     if(have_verify && (!json_object_is_type(verify,json_type_boolean)||!json_object_get_boolean(verify))) goto out;
-    int needs_val=is_temp(r->op)||r->op>=MC_DHW_TEMP;
+    int point=r->op==MC_SCHEDULE_WRITE||r->op==MC_SCHEDULE_CLEAR;
+    if(uint_field(obj,"program",&r->program,1,2,r->op>=MC_PROGRAM && r->op!=MC_PROGRAM_READ) ||
+       uint_field(obj,"format",&r->format,1,2,point) ||
+       uint_field(obj,"day",&r->day,0,6,point) ||
+       uint_field(obj,"slot",&r->slot,0,5,point) ||
+       uint_field(obj,"minutes",&r->minutes,0,1440,r->op==MC_SCHEDULE_WRITE) || r->minutes%15) goto out;
+    int needs_val=is_temp(r->op)||(r->op>=MC_DHW_TEMP && r->op<=MC_MAX_FLOW)||r->op==MC_SCHEDULE_WRITE;
     if(have_val!=needs_val) goto out;
     if(have_val) {
         if(!json_object_is_type(val,json_type_int)&&!json_object_is_type(val,json_type_double)) goto out;
-        double d=json_object_get_double(val)*(is_temp(r->op)?2:1);
+        double d=json_object_get_double(val)*((is_temp(r->op)||(r->op==MC_SCHEDULE_WRITE&&r->format==2))?2:1);
         if(!(d>=0&&d<=255)) goto out;
         r->value=(unsigned)d;
         if(d!=(double)r->value) goto out;
     }
     if(!emsMqttLimitsValid(l)) {err="INVALID_CONFIG";goto out;}
     if(is_write(r->op)&&!l->writes_enabled) {err="WRITES_DISABLED";goto out;}
+    if(r->op>=MC_PROGRAM_READ&&is_write(r->op)&&!l->schedule_writes_enabled) {err="SCHEDULE_WRITES_DISABLED";goto out;}
     err="OUT_OF_RANGE";
+    if(r->op==MC_SCHEDULE_WRITE && (r->format==1 ? (r->value<1||r->value>3) : (r->value<l->hc_min||r->value>l->hc_max))) goto out;
     if(is_temp(r->op)&&(r->value<l->hc_min||r->value>l->hc_max)) goto out;
     if(r->op==MC_DHW_TEMP&&(r->value<l->dhw_min||r->value>l->dhw_max)) goto out;
     if(r->op==MC_DHW_LOW&&(r->value<l->dhw_low_min||r->value>l->dhw_max)) goto out;
@@ -115,7 +136,7 @@ out:
     return err;
 }
 int emsMqttSame(const emsMqttRequest *a,const emsMqttRequest *b)
-{ return !strcmp(a->id,b->id)&&a->op==b->op&&a->hc==b->hc&&a->value==b->value; }
+{ return !strcmp(a->id,b->id)&&a->op==b->op&&a->hc==b->hc&&a->value==b->value&&a->program==b->program&&a->format==b->format&&a->day==b->day&&a->slot==b->slot&&a->minutes==b->minutes; }
 static uint64_t now_ms(void)
 {
     struct timespec ts;
@@ -149,12 +170,37 @@ static int command(const emsCmd *c,const emsMqttRequest *r)
     case MC_DHW_LOW:return emsCmdSetDhwLow(c,r->value);
     case MC_DHW_MODE:return emsCmdSetDhwMode(c,r->value);
     case MC_MAX_FLOW:return emsCmdSetMaxFlow(c,r->value);
+    case MC_PROGRAM:return emsCmdSetProgram(c,r->program);
     default:return -EINVAL;
     }
 }
+static uint16_t schedule_type(unsigned program,unsigned format)
+{
+    return format==1 ? (program==1?0x02c3:0x0449) : (program==1?0x0683:0x068d);
+}
+static int read_exact(const emsCmd *c,emsTransaction *t,emsMqttOutcome *o,uint16_t type,uint8_t offset,uint8_t n)
+{
+    int rc=emsCmdRead(c,0x10,type,offset,n);
+    o->reply=t->reply;
+    o->status=rc?(t->queued?"RESULT_UNKNOWN":"NOT_QUEUED"):emsResultName(t->reply.status);
+    o->error=rc?-rc:0;
+    if(rc || t->reply.status!=EMS_RES_READ) return -1;
+    if(t->reply.len!=n) {o->status="INCOMPLETE";return -1;}
+    return 0;
+}
+/* Both selectors are read from the same HC settings telegram. Do not guess
+ * a format, and never write to the other format if the GUI is stale. */
+static int schedule_meta(const emsCmd *c,emsTransaction *t,emsMqttOutcome *o)
+{
+    if(read_exact(c,t,o,0x02b9,11,9)) return -1;
+    unsigned p=t->reply.data[0], f=t->reply.data[8];
+    if(p<1||p>2||f<1||f>2) {o->status="UNSUPPORTED_SCHEDULE";return -1;}
+    o->active_program=p; o->format=f;
+    return 0;
+}
 void emsMqttExecute(emsMqttExecutor *e,const emsMqttRequest *r,emsMqttOutcome *o)
 {
-    *o=(emsMqttOutcome){.status="NOT_QUEUED",.expected=-1};
+    *o=(emsMqttOutcome){.status="NOT_QUEUED",.expected=-1,.expected_tick=-1};
     uint64_t now=now_ms();
     if(is_write(r->op)&&is_hc(r->op)&&now<e->mode_until) delay_ms(e->mode_until-now);
     emsTransaction t;
@@ -162,27 +208,69 @@ void emsMqttExecute(emsMqttExecutor *e,const emsMqttRequest *r,emsMqttOutcome *o
     emsCmd c={.send=emsTransactionWaitCommand,.context=&t,.writes_enabled=e->limits.writes_enabled,
         .max_flow=e->limits.max_flow,.min_dhw=r->op==MC_DHW_LOW?e->limits.dhw_low_min:e->limits.dhw_min,
         .max_dhw=e->limits.dhw_max};
-    int rc=command(&c,r);
+    int point=r->op==MC_SCHEDULE_WRITE||r->op==MC_SCHEDULE_CLEAR;
+    if(r->op>=MC_PROGRAM_READ) {
+        if(is_write(r->op)&&(!e->limits.writes_enabled||!e->limits.schedule_writes_enabled)) {
+            o->status=!e->limits.writes_enabled?"WRITES_DISABLED":"SCHEDULE_WRITES_DISABLED";return;
+        }
+        if(schedule_meta(&c,&t,o)) return;
+        if(r->op==MC_PROGRAM_READ) return;
+        if(point && r->format!=o->format) {o->status="FORMAT_CHANGED";return;}
+        if(r->op==MC_SCHEDULE_READ) {
+            uint16_t type=schedule_type(r->program,o->format);
+            unsigned offset=0;
+            for(unsigned fragments=0;offset<84 && fragments<12;++fragments) {
+                uint8_t n=(uint8_t)(84-offset<24?84-offset:24);
+                int rc=emsCmdRead(&c,0x10,type,(uint8_t)offset,n);
+                o->reply=t.reply;
+                o->status=rc?(t.queued?"RESULT_UNKNOWN":"NOT_QUEUED"):emsResultName(t.reply.status);
+                o->error=rc?-rc:0;
+                if(rc||t.reply.status!=EMS_RES_READ) return;
+                if(!t.reply.len || t.reply.len>n) {o->status="INCOMPLETE";return;}
+                memcpy(o->week+offset,t.reply.data,t.reply.len);
+                offset+=t.reply.len;
+            }
+            if(offset!=84) {o->status="INCOMPLETE";return;}
+            /* Check that format and selection did not change during reads. */
+            emsResult last=o->reply;
+            unsigned format=o->format,active=o->active_program;
+            if(schedule_meta(&c,&t,o)) return;
+            if(o->format!=format||o->active_program!=active) {o->status="FORMAT_CHANGED";return;}
+            o->reply=last; o->reply.offset=0; o->week_len=84;
+            return;
+        }
+    }
+    /* Drop preflight metadata before starting the actual command. */
+    emsTransactionInit(&t,e->queue,e->limits.timeout_ms,0);
+    unsigned mode=r->op==MC_SCHEDULE_CLEAR?3:r->value;
+    unsigned tick=r->op==MC_SCHEDULE_CLEAR?255:r->minutes/15;
+    int rc=point?emsCmdSetSchedulePoint(&c,schedule_type(r->program,o->format),r->day,r->slot,mode,tick):command(&c,r);
     o->reply=t.reply;
     /* Even an uncertain mode write could have changed the controller. */
-    int mode_write=(r->op==MC_AUTO||r->op==MC_MANUAL)&&t.queued;
+    int mode_write=(r->op==MC_AUTO||r->op==MC_MANUAL||r->op==MC_PROGRAM)&&t.queued;
     if(mode_write) e->mode_until=now_ms()+e->limits.mode_settle_ms;
     if(rc) {o->status=t.queued?"RESULT_UNKNOWN":"NOT_QUEUED";o->error=-rc;return;}
     o->status=emsResultName(t.reply.status);
     if(t.reply.status!=EMS_RES_ACK) return;
-    o->ack=1; o->expected=t.expected;
+    o->ack=1; o->expected=point?(int)mode:t.expected;
+    if(point) o->expected_tick=(int)tick;
     emsResult first=t.reply;
     for(unsigned i=0;i<3;++i) {
         if(i) delay_ms(i==1?250:500);
-        rc=emsCmdRead(&c,first.dest,first.type,first.offset,1);
+        rc=emsCmdRead(&c,first.dest,first.type,first.offset,point?2:1);
         o->attempts=i+1;
         o->verify_id=t.reply.id;
         o->reply=t.reply;
         o->reply.id=first.id; o->reply.dest=first.dest; o->reply.type=first.type; o->reply.offset=first.offset;
-        if(rc || t.reply.status!=EMS_RES_READ || t.reply.len!=1) {
+        if(rc || t.reply.status!=EMS_RES_READ || t.reply.len!=(point?2:1)) {
             o->status="VERIFY_UNKNOWN"; o->error=rc?-rc:0; goto finish;
         }
-        if(t.reply.data[0]==o->expected) {o->status="VERIFIED";goto finish;}
+        if((t.reply.data[0]==o->expected && (!point||t.reply.data[1]==o->expected_tick)) ||
+           (r->op==MC_SCHEDULE_CLEAR && t.reply.data[0]==255 && t.reply.data[1]==255)) {
+            o->status="VERIFIED";
+            if(r->op==MC_PROGRAM) o->active_program=r->program;
+            goto finish;
+        }
         o->status="MISMATCH";
     }
 finish:
@@ -191,17 +279,22 @@ finish:
 int emsMqttFormat(char *buf,size_t len,const emsMqttRequest *r,const emsMqttOutcome *o)
 {
     /* IDs are restricted to ASCII safe topic segments. Status/name are constants. */
-    char data[EMS_RESULT_DATA_MAX*4+1]={0}, ids[80]={0}, expected[32]={0}, error[32]={0};
+    char data[84*4+1]={0}, ids[80]={0}, expected[48]={0}, error[32]={0}, meta[140]={0};
     size_t used=0;
-    for(unsigned i=0;i<o->reply.len && i<EMS_RESULT_DATA_MAX;++i) {
-        int n=snprintf(data+used,sizeof data-used,"%s%u",i?",":"",(unsigned)o->reply.data[i]);
+    unsigned count=o->week_len==84?84:o->reply.len;
+    const uint8_t *bytes=o->week_len==84?o->week:o->reply.data;
+    for(unsigned i=0;i<count && i<(o->week_len==84?84:EMS_RESULT_DATA_MAX);++i) {
+        int n=snprintf(data+used,sizeof data-used,"%s%u",i?",":"",(unsigned)bytes[i]);
         if(n<0||(size_t)n>=sizeof data-used) return -1;
         used+=(size_t)n;
     }
     if(o->verify_id) snprintf(ids,sizeof ids,",\"verify_id\":\"%016" PRIx64 "\",\"verify_attempts\":%u",o->verify_id,o->attempts);
-    if(o->expected>=0) snprintf(expected,sizeof expected,",\"expected\":%d",o->expected);
+    if(o->ack && (r->op==MC_SCHEDULE_WRITE||r->op==MC_SCHEDULE_CLEAR))
+        snprintf(expected,sizeof expected,",\"expected\":[%d,%d]",o->expected,o->expected_tick);
+    else if(o->expected>=0) snprintf(expected,sizeof expected,",\"expected\":%d",o->expected);
+    if(r->op>=MC_PROGRAM_READ) snprintf(meta,sizeof meta,",\"hc\":1,\"program\":%u,\"active_program\":%u,\"format\":%u,\"complete\":%s",r->op==MC_PROGRAM_READ?o->active_program:r->program,o->active_program,o->format,o->week_len==84?"true":"false");
     if(o->error) snprintf(error,sizeof error,",\"errno\":%d",o->error);
-    int n=snprintf(buf,len,"{\"id\":\"%s\",\"command\":\"%s\",\"status\":\"%s\",\"transaction_id\":\"%016" PRIx64 "\",\"target\":\"0x%02X\",\"type\":\"0x%04X\",\"offset\":%u,\"ack\":%s,\"data\":[%s]%s%s%s}",
-        r->id,emsMqttOpName(r->op),o->status,o->reply.id,(unsigned)o->reply.dest,(unsigned)o->reply.type,(unsigned)o->reply.offset,o->ack?"true":"false",data,expected,ids,error);
+    int n=snprintf(buf,len,"{\"id\":\"%s\",\"command\":\"%s\",\"status\":\"%s\",\"transaction_id\":\"%016" PRIx64 "\",\"target\":\"0x%02X\",\"type\":\"0x%04X\",\"offset\":%u,\"ack\":%s,\"data\":[%s]%s%s%s%s}",
+        r->id,emsMqttOpName(r->op),o->status,o->reply.id,(unsigned)o->reply.dest,(unsigned)o->reply.type,(unsigned)o->reply.offset,o->ack?"true":"false",data,expected,ids,error,meta);
     return n<0||(size_t)n>=len?-1:n;
 }

@@ -98,3 +98,19 @@ int emsCmdSetTemporaryTemp(const emsCmd *c,unsigned hc,unsigned t) { return hc_t
 int emsCmdClearTemporaryTemp(const emsCmd *c,unsigned hc) { return hc_write(c,hc,8,255); }
 int emsCmdSetAuto(const emsCmd *c,unsigned hc,int automatic)
 { return automatic == 0 || automatic == 1 ? hc_write(c,hc,0,automatic ? 255u : 0u) : -EINVAL; }
+
+/* RC310 HC1 only. Multi-byte writes require a V2 transaction callback. */
+int emsCmdSetProgram(const emsCmd *c, unsigned program)
+{
+    if (program<1 || program>2) return -EINVAL;
+    return hc_write(c,1,11,program);
+}
+int emsCmdSetSchedulePoint(const emsCmd *c,uint16_t type,unsigned day,unsigned slot,unsigned mode,unsigned tick)
+{
+    if (!c || !c->send || day>6 || slot>5 || mode>255 || tick>255) return -EINVAL;
+    if (!c->writes_enabled) return -EPERM;
+    if (type!=0x02c3 && type!=0x0449 && type!=0x0683 && type!=0x068d) return -EINVAL;
+    if (!(mode==3 && tick==255) && (tick>96 || (type==0x02c3 || type==0x0449 ? (mode<1 || mode>3) : mode<10 || mode>60))) return -EINVAL;
+    uint8_t b[9]={CLIENT_ID,0x10,0xff,(uint8_t)(day*12+slot*2),(uint8_t)((type>>8)-1),(uint8_t)type,(uint8_t)mode,(uint8_t)tick,0};
+    return c->send(c->context,b,sizeof b);
+}

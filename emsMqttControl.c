@@ -166,18 +166,19 @@ static int topic(char *key,const char *def,char *out)
 }
 int emsMqttControlStart(const char *broker,int port,const char *cert,const char *queue)
 {
-    unsigned enabled,writes,flow,hcmin,hcmax;
+    unsigned enabled,writes,flow,schedule,hcmin,hcmax;
     if(number("commands_enabled",0,&enabled)||enabled>1) goto invalid;
     if(!enabled) return 0;
     if(control.mosq) return -1; /* one client/worker per process */
     emsMqttLimits *l=&control.executor.limits;
     emsMqttDefaults(l);
     if(number("writes_enabled",0,&writes)||writes>1 || number("max_flow_enabled",0,&flow)||flow>1 ||
+       number("schedule_writes_enabled",0,&schedule)||schedule>1 ||
        number("hc_min_temp",15,&hcmin)||hcmin>30 || number("hc_max_temp",25,&hcmax)||hcmax>30 ||
        number("dhw_min_temp",40,&l->dhw_min)||number("dhw_max_temp",60,&l->dhw_max)||
        number("dhw_low_min_temp",35,&l->dhw_low_min)||number("max_flow_temp",90,&l->max_flow)||
        number("command_timeout",12000,&l->timeout_ms)||number("hc_mode_settle_ms",3000,&l->mode_settle_ms)) goto invalid;
-    l->writes_enabled=(int)writes; l->max_flow_enabled=(int)flow; l->hc_min=hcmin*2; l->hc_max=hcmax*2;
+    l->schedule_writes_enabled=(int)schedule; l->writes_enabled=(int)writes; l->max_flow_enabled=(int)flow; l->hc_min=hcmin*2; l->hc_max=hcmax*2;
     if(!emsMqttLimitsValid(l)||topic("command_topic","ems/command/request",control.request)||
        topic("result_topic","ems/command/result",control.result)||!strcmp(control.request,control.result)) goto invalid;
     size_t result_len=strlen(control.result);
@@ -219,7 +220,7 @@ int emsMqttControlStart(const char *broker,int port,const char *cert,const char 
     if(prc) {mosquitto_disconnect(m);mosquitto_loop_stop(m,true);syslog(LOG_ERR,"EMS MQTT worker: %s",strerror(prc));mosquitto_destroy(m);return -1;}
     pthread_detach(thread);
     control.mosq=m;
-    syslog(LOG_INFO,"EMS MQTT control started (writes=%d, max_flow=%d)",l->writes_enabled,l->max_flow_enabled);
+    syslog(LOG_INFO,"EMS MQTT control started (writes=%d, max_flow=%d, schedule=%d)",l->writes_enabled,l->max_flow_enabled,l->schedule_writes_enabled);
     return 1;
 fail:
     syslog(LOG_ERR,"EMS MQTT control setup failed: %s",mosquitto_strerror(rc));

@@ -44,7 +44,7 @@ int emsRequestParse(const uint8_t *msg, size_t n, size_t *frame_len, uint64_t *i
     *id=0; *frame_len=0;
     size_t trailer;
     if (n==16 || n==18) trailer=10;
-    else if (n==24 || n==26) trailer=18;
+    else if (n==24 || n==26 || n==27) trailer=18;
     else return -EINVAL;
     size_t len=n-trailer;
     const uint8_t *p=msg+len;

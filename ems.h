@@ -113,6 +113,19 @@ struct _ems_ {
     char msbName[MAXNAME];
     char msbDescription[MAXNAME];
     msbClient *client;
+
+    // RC310 HC1 monitor, appended to preserve existing member offsets.
+    // ABI changed: recreate shared memory and rebuild ALL users together.
+    int autoMode;
+    float roomSetTemperature;
+    float roomTargetTemperature;
+    float roomNextTemperature;
+    int roomNextSwitch; // raw minutes from 0x02A5, offsets 8/9
+    time_t hcModeUpdated;
+    time_t roomSetUpdated;
+    time_t roomTargetUpdated;
+    time_t roomNextUpdated;
+    time_t roomSwitchUpdated;
 };
 
 typedef struct _ems_ ems;

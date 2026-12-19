@@ -12,7 +12,7 @@ CFLAGS=-I. -std=c11 -Wall -Wextra -Werror -Wstrict-aliasing -fmax-errors=5 \
 LIBDIR = /usr/local/lib
 LDFLAGS=-lrt -lpthread -L  ${LIBDIR}  -lMsbClientC -ljson-c -luuid
 SEROBJS = emsResult.o crc.o emsSerio.o queue.o rx.o serial.o tx.o configure.o parser/parser.a
-DECODEOBJS = emsDecode.o configure.o parser/parser.a
+DECODEOBJS = emsDecode.o crc.o configure.o parser/parser.a
 CMDOBJS = emsTransaction.o emsResult.o emsCommand.o emsCommandOps.o configure.o parser/parser.a
 MONOBJS = emsMonitor.o emsCommandOps.o itoa.o
 MQTTOBJS = emsMqtt.o emsMqttControl.o emsMqttCommand.o emsTransaction.o emsResult.o emsCommandOps.o configure.o mqtt.o parser/parser.a

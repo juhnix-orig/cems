@@ -11,3 +11,4 @@ parser/parser.a
 .gitignore
 *.log
 *.patch
+tests

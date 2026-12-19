@@ -69,11 +69,11 @@ void command_result(emsResultStatus status, const uint8_t *data, size_t len)
 static void begin_result(uint64_t id, size_t len)
 {
     pending = (emsResult){.id=id};
-    if (!id || (len != 6 && len != 8)) return;
+    if (!id || (len != 6 && len != 8 && len != 9)) return;
     pending.dest = tx_buf[1] & 0x7f;
     pending.offset = tx_buf[3];
     pending.type = tx_buf[2];
-    if (tx_buf[2] == 0xff && len == 8) {
+    if (tx_buf[2] == 0xff && len >= 8) {
         unsigned i = (tx_buf[1] & 0x80) ? 5 : 4;
         pending.type = (uint16_t)(((unsigned)tx_buf[i]+1)*256u + tx_buf[i+1]);
     }
@@ -375,7 +375,7 @@ void handle_poll(void) {
     hdr = tx_buf[2] == 0xff ? 6u : 4u;
     if ((read_request && (tx_len != hdr + 2 || tx_buf[4] == 0 ||
                           tx_buf[4] > MAX_PACKET_SIZE - hdr - 1)) ||
-        (!read_request && (tx_len != hdr + 2 || !allow_writes))) {
+        (!read_request && ((tx_len != hdr + 2 && !(id && emsScheduleFrame(tx_buf,tx_len))) || !allow_writes))) {
         LOGERR("EMS command: invalid request or writes disabled; discarded");
         release_poll();
         command_result(EMS_RES_REJECTED, NULL, 0);

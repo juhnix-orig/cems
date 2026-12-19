@@ -12,15 +12,17 @@ typedef enum {
     MC_IDENTIFY, MC_HC, MC_DHW_READ, MC_DHW_LOW_READ, MC_DHW_PARAMS,
     MC_DHW_MONITOR, MC_DHW_MODE_READ, MC_FLOW_READ,
     MC_COMFORT, MC_ECO, MC_TEMPORARY, MC_MANUAL_TEMP, MC_CLEAR,
-    MC_AUTO, MC_MANUAL, MC_DHW_TEMP, MC_DHW_LOW, MC_DHW_MODE, MC_MAX_FLOW
+    MC_AUTO, MC_MANUAL, MC_DHW_TEMP, MC_DHW_LOW, MC_DHW_MODE, MC_MAX_FLOW,
+    MC_PROGRAM_READ, MC_PROGRAM, MC_SCHEDULE_READ, MC_SCHEDULE_WRITE, MC_SCHEDULE_CLEAR
 } emsMqttOp;
 typedef struct {
     char id[EMS_MQTT_ID_MAX+1];
     emsMqttOp op;
+    unsigned program, format, day, slot, minutes;
     unsigned hc, value; /* temperature encoded in EMS units */
 } emsMqttRequest;
 typedef struct {
-    int writes_enabled, max_flow_enabled;
+    int writes_enabled, max_flow_enabled, schedule_writes_enabled;
     unsigned hc_min, hc_max, dhw_min, dhw_max, dhw_low_min, max_flow;
     unsigned timeout_ms, mode_settle_ms;
 } emsMqttLimits;
@@ -29,6 +31,9 @@ typedef struct {
     emsResult reply;
     int ack, expected, error;
     unsigned attempts;
+    unsigned format, active_program, week_len;
+    uint8_t week[84];
+    int expected_tick; /* -1 unless two-byte verification */
     uint64_t verify_id;
 } emsMqttOutcome;
 typedef struct {

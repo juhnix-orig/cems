@@ -23,5 +23,7 @@ int emsCmdSetEco(const emsCmd *, unsigned hc, unsigned half_degrees);
 int emsCmdSetManualTemp(const emsCmd *, unsigned hc, unsigned half_degrees);
 int emsCmdSetTemporaryTemp(const emsCmd *, unsigned hc, unsigned half_degrees);
 int emsCmdClearTemporaryTemp(const emsCmd *, unsigned hc);
+int emsCmdSetProgram(const emsCmd *, unsigned program);
+int emsCmdSetSchedulePoint(const emsCmd *, uint16_t type, unsigned day, unsigned slot, unsigned mode, unsigned tick);
 int emsCmdSetAuto(const emsCmd *, unsigned hc, int automatic);
 #endif

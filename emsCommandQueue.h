@@ -6,6 +6,17 @@
 /* Internal queue contract v1: raw 6/8-byte telegram incl. CRC placeholder,
  * then EC 01, then monotonic milliseconds (8 bytes, little endian).
  * No BREAK. Reject all expired/legacy records rather than transmit them. */
+/* The only new multi-byte command: RC310 HC1 switchpoint (V2 only).
+ * Two adjacent bytes must be sent atomically in one EMS telegram. */
+static inline int emsScheduleFrame(const uint8_t *f, size_t n)
+{
+    if (n!=9 || f[1]!=0x10 || f[2]!=0xff || f[3]>82 || (f[3]&1)) return 0;
+    int level=(f[4]==1 && f[5]==0xc3) || (f[4]==3 && f[5]==0x49);
+    int absolute=f[4]==5 && (f[5]==0x83 || f[5]==0x8d);
+    if (!level && !absolute) return 0;
+    if (f[6]==3 && f[7]==255) return 1;
+    return f[7]<=96 && (level ? f[6]>=1 && f[6]<=3 : f[6]>=10 && f[6]<=60);
+}
 #define EMS_CMD_TRAILER 10u
 #define EMS_CMD_TTL_MS UINT64_C(5000)
 static inline int emsCmdClock(uint64_t *ms)

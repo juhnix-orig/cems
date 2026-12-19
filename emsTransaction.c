@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "emsTransaction.h"
 #include "defines.h"
+#include "emsCommandQueue.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -24,13 +25,13 @@ int emsTransactionSubmit(void *ctx, const uint8_t *frame, size_t n)
     if (t->client.fd>=0) return -EBUSY;
     t->queued=0;
     t->reply=(emsResult){0};
-    if (!frame || (n!=6 && n!=8) || !t->queue || t->queue[0]!='/' ||
+    if (!frame || (n!=6 && n!=8 && !emsScheduleFrame(frame,n)) || !t->queue || t->queue[0]!='/' ||
         !t->timeout_ms || t->timeout_ms>INT_MAX ||
-        (n==8)!=(frame[2]==0xff)) return -EINVAL;
+        (n>=8)!=(frame[2]==0xff)) return -EINVAL;
     t->reading=!!(frame[1]&0x80);
     if (t->reading && t->verify_write_only) return -EINVAL;
     uint16_t type=frame[2];
-    if (n==8) {
+    if (n>=8) {
         unsigned i=t->reading?5:4;
         type=(uint16_t)(((unsigned)frame[i]+1)*256u+frame[i+1]);
     }

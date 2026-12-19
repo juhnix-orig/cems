@@ -1,7 +1,7 @@
 [Unit]
 Description=send decoded values from ems bus to InfluxDB 2.x
 PartOf=ems.service
-After=emsDecode.service network.target
+After=emsDecode.service
 
 [Service]
 Type=simple
