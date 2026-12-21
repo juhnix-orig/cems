@@ -26,4 +26,6 @@ int emsCmdClearTemporaryTemp(const emsCmd *, unsigned hc);
 int emsCmdSetProgram(const emsCmd *, unsigned program);
 int emsCmdSetSchedulePoint(const emsCmd *, uint16_t type, unsigned day, unsigned slot, unsigned mode, unsigned tick);
 int emsCmdSetAuto(const emsCmd *, unsigned hc, int automatic);
+int emsCmdDhwCharge(const emsCmd *, unsigned on);
+int emsCmdCurvePoint(const emsCmd *, unsigned endpoint, unsigned t);
 #endif

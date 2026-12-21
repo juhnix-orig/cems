@@ -13,16 +13,21 @@ typedef enum {
     MC_DHW_MONITOR, MC_DHW_MODE_READ, MC_FLOW_READ,
     MC_COMFORT, MC_ECO, MC_TEMPORARY, MC_MANUAL_TEMP, MC_CLEAR,
     MC_AUTO, MC_MANUAL, MC_DHW_TEMP, MC_DHW_LOW, MC_DHW_MODE, MC_MAX_FLOW,
-    MC_PROGRAM_READ, MC_PROGRAM, MC_SCHEDULE_READ, MC_SCHEDULE_WRITE, MC_SCHEDULE_CLEAR
+    MC_PROGRAM_READ, MC_PROGRAM, MC_SCHEDULE_READ, MC_SCHEDULE_WRITE, MC_SCHEDULE_CLEAR,
+    MC_DHW_SETTINGS_READ, MC_DHW_STATUS_READ, MC_DHW_SCHEDULE_READ,
+    MC_CIRC_SCHEDULE_READ, MC_CURVE_READ, MC_CURVE_SETTINGS_READ,
+    MC_OUTDOOR_SETTINGS_READ, MC_DHW_CHARGE, MC_DHW_SCHEDULE_WRITE,
+    MC_DHW_SCHEDULE_CLEAR, MC_CURVE_BASE, MC_CURVE_END
 } emsMqttOp;
 typedef struct {
     char id[EMS_MQTT_ID_MAX+1];
     emsMqttOp op;
     unsigned program, format, day, slot, minutes;
+    unsigned old_level, old_tick, old_value;
     unsigned hc, value; /* temperature encoded in EMS units */
 } emsMqttRequest;
 typedef struct {
-    int writes_enabled, max_flow_enabled, schedule_writes_enabled;
+    int writes_enabled, max_flow_enabled, schedule_writes_enabled, curve_writes_enabled;
     unsigned hc_min, hc_max, dhw_min, dhw_max, dhw_low_min, max_flow;
     unsigned timeout_ms, mode_settle_ms;
 } emsMqttLimits;

@@ -99,7 +99,7 @@ int emsCmdClearTemporaryTemp(const emsCmd *c,unsigned hc) { return hc_write(c,hc
 int emsCmdSetAuto(const emsCmd *c,unsigned hc,int automatic)
 { return automatic == 0 || automatic == 1 ? hc_write(c,hc,0,automatic ? 255u : 0u) : -EINVAL; }
 
-/* RC310 HC1 only. Multi-byte writes require a V2 transaction callback. */
+/* RC310 HC1 / WW system 1. Multi-byte writes require a V2 callback. */
 int emsCmdSetProgram(const emsCmd *c, unsigned program)
 {
     if (program<1 || program>2) return -EINVAL;
@@ -109,8 +109,21 @@ int emsCmdSetSchedulePoint(const emsCmd *c,uint16_t type,unsigned day,unsigned s
 {
     if (!c || !c->send || day>6 || slot>5 || mode>255 || tick>255) return -EINVAL;
     if (!c->writes_enabled) return -EPERM;
-    if (type!=0x02c3 && type!=0x0449 && type!=0x0683 && type!=0x068d) return -EINVAL;
-    if (!(mode==3 && tick==255) && (tick>96 || (type==0x02c3 || type==0x0449 ? (mode<1 || mode>3) : mode<10 || mode>60))) return -EINVAL;
+    if (type!=0x02c3 && type!=0x0449 && type!=0x0683 && type!=0x068d && type!=0x02ff) return -EINVAL;
     uint8_t b[9]={CLIENT_ID,0x10,0xff,(uint8_t)(day*12+slot*2),(uint8_t)((type>>8)-1),(uint8_t)type,(uint8_t)mode,(uint8_t)tick,0};
+    if (!emsScheduleFrame(b,sizeof b)) return -EINVAL;
     return c->send(c->context,b,sizeof b);
+}
+
+/* Native timed charge, tested on this site's RC310: do not modify duration. */
+int emsCmdDhwCharge(const emsCmd *c, unsigned on)
+{
+    if(on>1) return -EINVAL;
+    return build(c,0x10,0x02f5,11,on?255:0,0);
+}
+/* Only the two parameters of the simple radiator curve. */
+int emsCmdCurvePoint(const emsCmd *c, unsigned endpoint, unsigned t)
+{
+    if (!c || endpoint>1 || c->max_flow>90 || t<(endpoint?30u:20u) || t>c->max_flow) return -EINVAL;
+    return build(c,0x10,0x02af,endpoint?4:8,(uint8_t)t,0);
 }

@@ -7,7 +7,7 @@
 
 #include "ems.h"
 #include "emsDevices.h"
-#include "crc.h"
+#include "emsBoilerFrame.h"
 
 #define LEN 8192
 
@@ -309,6 +309,7 @@ int main(int argc , char *argv[])
 		LOGIT(message);
 	    }
 	    emsPtr->heartbeatDecode = time(NULL);
+	    if (len < 4) continue;
 	    switch (buff[0]) { // from
 	    case 0x08:
 		// MC110
@@ -354,16 +355,23 @@ int main(int argc , char *argv[])
 			if (Debug)
 			    LOGIT(message);
 			break;
-		    case EMS_TYPE_UBAMonitorFast: 
-			// UBAMonitorFast plus (0xe4)
-			if (buff[3] == 0x0) {
+		    case EMS_TYPE_UBAMonitorFast: {
+			// UBAMonitorFast plus (0xe4): offset 11, bit 0 = flame/burner.
+			uint8_t *frame = (uint8_t *)buff;
+			if (!emsBoilerFrameValid(frame, len)) break;
+			const uint8_t *state = emsBoilerField(frame, len, 11, 1);
+			if (state) {
+			    emsPtr->ubaCode = *state;
+			    emsPtr->burner = (*state & 0x01) != 0;
+			    // Preserve existing MC110 mapping; bit 2 is the DHW/valve flag.
+			    emsPtr->loadingPump = *state & 0x04;
+			}
+			if (buff[3] == 0x0 && emsBoilerField(frame, len, 21, 1)) {
 			    // boiler temp at byte 11/12 [0.1°C], power byte 14 [%], code byte 15, pressure byte 25
 			    emsPtr->setTemperature = (float)buff[10];
 			    emsPtr->tempBoiler = emsGetU16((uint8_t *)&buff[11]) / 10.0f;
 			    power = (int)buff[14];
 			    emsPtr->power = power;
-			    emsPtr->loadingPump = (int)(buff[15] & 0x4); // bit 2
-			    emsPtr->ubaCode = buff[15];
 			    intval = (int)(256 * buff[23] + buff[24]);
 			    current = (float)intval / 10.0;
 			    emsPtr->current = current;
@@ -377,7 +385,7 @@ int main(int argc , char *argv[])
 			    liveSign = emsPtr->heartbeatDecode % 600; 
 			    if (Debug || (liveSign == 0))
 				LOGIT(message);
-			} else if (buff[3] == 0x1b) {
+			} else if (buff[3] == 0x1b && emsBoilerField(frame, len, 31, 1)) {
 			    // exhaust temp at byte 8/9 [0.1°C], intake at byte 4/5 ?
 			    intval = (int)(256 * buff[8] + buff[9]);
 			    temp = (float)intval / 10.0;
@@ -396,10 +404,21 @@ int main(int argc , char *argv[])
 			    // handle the rest - not as "undecoded"
 			}
 			break;
-		    case EMS_TYPE_UBAMonitorSlow:
-			// UBAMonitorSlow (0xe5)
-			// starts at 12/13/14, operating time at 15/16/17, ignition at 4.3,
-			//  pump at 4.5, water pump 4.7, blower 4.2
+		    }
+		    case EMS_TYPE_UBAMonitorSlow: {
+			// UBAMonitorSlow (0xe5): status at payload offset 2 (wire byte 6
+			// for a fragment starting at offset 0). Bit 3 is ignition, not flame.
+			uint8_t *frame = (uint8_t *)buff;
+			if (!emsBoilerFrameValid(frame, len)) break;
+			const uint8_t *state = emsBoilerField(frame, len, 2, 1);
+			if (state) {
+			    emsPtr->status = *state;
+			    emsPtr->blower = *state & 0x04;
+			    emsPtr->pump = *state & 0x20;
+			    // E9 is the sole source of circPump; E5 does not overwrite it.
+			}
+			// Keep the existing counter offsets, but only on a complete fragment.
+			if (buff[3] != 0 || !emsBoilerField(frame, len, 13, 1)) break;
 			starts = (int)(256*256*buff[12] + 256*buff[13] + buff[14]);
 			if (starts == 0 || starts > 1000000) {
 			    // do nothing
@@ -425,11 +444,6 @@ int main(int argc , char *argv[])
 				}
 			    }
 			}
-			emsPtr->status = buff[4];
-			emsPtr->burner = buff[4] & 0x08;
-			emsPtr->blower = buff[4] & 0x04;
-			emsPtr->circPump = buff[4] & 0x80; // bit 7
-			emsPtr->pump = buff[4] & 0x20; // bit 5
 			sprintf(message2,
 				" starts %ld, op.time %ld h %ld m, status byte %02x, burner %d, circ %d, pump %d, fan %d",
 				starts, opTime / 60, opTime % 60,
@@ -438,21 +452,29 @@ int main(int argc , char *argv[])
 			if (Debug)
 			    LOGIT(message);
 			break;
-		    case EMS_TYPE_UBAMonitorWater:
-			// UBA Monitor Hot Water (0xe9)
-			// water temp at byte 5/6 [0.1°C], set value water at byte 4 [°C], loading pump at byte 17.2
-			emsPtr->tempWater = emsGetS16((uint8_t *)&buff[5]) / 10.0f;
-			setWater = (int)buff[4];
-			emsPtr->setWaterTemp = (float)setWater;
-			emsPtr->circPump = buff[17] & 0x4; // bit 2
-			emsPtr->circState1 = buff[16];
-			emsPtr->circState2 = buff[17];
-			sprintf(message2, " warm water temp %2.1f °C, set temp is %d °C, circ %s, %02x %02x",
-				emsPtr->tempWater, setWater, emsPtr->circPump ? "on" : "off", buff[16], buff[17]);
-			snprintf(message, MAXPATH - strlen(message2), " from MC110: UBA Monitor Hot Water, %s", message2);
-			if (Debug)
-			    LOGIT(message);
+		    }
+		    case EMS_TYPE_UBAMonitorWater: {
+			// UBA Monitor Hot Water (0xe9), independent fields may arrive in fragments.
+			uint8_t *frame = (uint8_t *)buff;
+			if (!emsBoilerFrameValid(frame, len)) break;
+			const uint8_t *field = emsBoilerField(frame, len, 0, 1);
+			if (field) emsPtr->setWaterTemp = (float)*field;
+			field = emsBoilerField(frame, len, 1, 2);
+			if (field) emsPtr->tempWater = emsGetS16(field) / 10.0f;
+			field = emsBoilerField(frame, len, 12, 1);
+			if (field) emsPtr->circState1 = *field; // status incl. charging bit 4
+			field = emsBoilerField(frame, len, 13, 1);
+			if (field) {
+			    emsPtr->circState2 = *field;
+			    emsPtr->circPump = *field & 0x04;
+			}
+			snprintf(message, sizeof(message),
+			    "MC110: E9 warm water %.1f C, set %.0f C, circ %s, %02x %02x",
+			    emsPtr->tempWater, emsPtr->setWaterTemp, emsPtr->circPump ? "on" : "off",
+			    (unsigned)emsPtr->circState1, (unsigned)emsPtr->circState2);
+			if (Debug) LOGIT(message);
 			break;
+		    }
 		    case 0xff:
 			// ems+
 			if (buff[3] == 0x0 && buff[4] ==  0x7) {

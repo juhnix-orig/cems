@@ -336,6 +336,18 @@ int main (int argc, char** argv) {
 		
 	sprintf(value, "%d", emsPtr->ubaCode);
 	mqttPublish(emsPtr, "ems/ubaCode", value, 1, false);
+
+        // Actual burner state from E4, not the power setpoint or ignition bit.
+        sprintf(value, "%d", emsPtr->burner != 0);
+        mqttPublish(emsPtr, "ems/burner", value, 1, false);
+
+        // Separate diagnostics: E4 primary/heating-pump bit and E9 DHW charge.
+        // Neither is a measured physical flow or proof of a separate WW pump.
+        sprintf(value, "%d", (emsPtr->ubaCode & 0x02) != 0);
+        mqttPublish(emsPtr, "ems/boilerPump", value, 1, false);
+        sprintf(value, "%d", (emsPtr->circState1 & 0x10) != 0);
+        mqttPublish(emsPtr, "ems/dhwCharging", value, 1, false);
+
 		
 	sprintf(value, "%d", emsPtr->burnerCode);
 	mqttPublish(emsPtr, "ems/burnerCode", value, 1, false);
