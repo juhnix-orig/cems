@@ -15,20 +15,68 @@
 int getConfig(enum varType, void *var, char *defVal, char *cFile, char *group, char *key);
 extern int usleep (__useconds_t __useconds);
 
-// global vars to keep track of opTime and starts
-long int OpTime = 0;
-long int Starts = 0;
-
 // Unsigned 16-bit, big endian
 static inline uint16_t emsGetU16(const uint8_t *data)
 {
     return ((uint16_t)data[0] << 8) | data[1];
 }
 
+// Unsigned 24-bit, big endian (EMS counters).
+static inline uint32_t emsGetU24(const uint8_t *data)
+{
+    return ((uint32_t)data[0] << 16) | ((uint32_t)data[1] << 8) | data[2];
+}
+
 // Signed 16-bit, big endian
 static inline int16_t emsGetS16(const uint8_t *data)
 {
     return (int16_t)emsGetU16(data);
+}
+
+
+// MC110 UBAMonitorSlow (0xE5).
+// Captured MC110 broadcasts begin at offset 2, followed by offset 29.
+// Offsets below are PAYLOAD offsets, not positions in the received frame.
+static void decodeBoilerSlow(uint8_t *frame, int len)
+{
+    if (!emsBoilerFrameValid(frame, len) || frame[2] != EMS_TYPE_UBAMonitorSlow)
+        return;
+
+    const uint8_t *state = emsBoilerField(frame, len, 2, 1);
+    if (state) {
+        emsPtr->status = *state;
+        emsPtr->blower = *state & 0x04;
+        emsPtr->pump = *state & 0x20;
+        // E4 provides burner; E9 provides circPump.
+    }
+
+    // Decode each complete counter separately, including nonzero offsets.
+    // 0xffffff (all bits set) is treated as unavailable.
+    // No arbitrary time/counter limits or stale 100-minute reference value.
+    const uint8_t *startsField = emsBoilerField(frame, len, 10, 3);
+    const uint8_t *timeField = emsBoilerField(frame, len, 13, 3);
+
+    if (startsField) {
+        const uint32_t value = emsGetU24(startsField);
+        if (value != UINT32_C(0xffffff))
+            emsPtr->starts = (long int)value;
+    }
+    if (timeField) {
+        const uint32_t value = emsGetU24(timeField);
+        if (value != UINT32_C(0xffffff))
+            emsPtr->opTime = (long int)value; // actual burner minutes
+    }
+
+    if (Debug && (state || startsField || timeField)) {
+        char message[MAXPATH];
+        snprintf(message, sizeof(message),
+                 "MC110: UBAMonitorSlow, offset %u, starts %ld, op.time %ld h %ld m, status byte %02x, burner %d, circ %d, pump %d, fan %d",
+                 (unsigned)frame[3], emsPtr->starts,
+                 emsPtr->opTime / 60, emsPtr->opTime % 60,
+                 (unsigned)emsPtr->status, emsPtr->burner, emsPtr->circPump,
+                 emsPtr->pump, emsPtr->blower);
+        LOGIT(message);
+    }
 }
 
 
@@ -126,7 +174,7 @@ int main(int argc , char *argv[])
     int sterr, i, c, len, result;
     float temp, temp2, current, nightTemp, dayTemp, holidayTemp, pressure;
     int power, intval, setTemp, setWater, year, month, day, hour, minute, second, dst, dayOfWeek;
-    long int starts, opTime;
+    long int opTime;
     int status, hcMode, summerThreshold;
     key_t key = SHMKEY;
     pid_t daemonPid = 0;
@@ -405,54 +453,9 @@ int main(int argc , char *argv[])
 			}
 			break;
 		    }
-		    case EMS_TYPE_UBAMonitorSlow: {
-			// UBAMonitorSlow (0xe5): status at payload offset 2 (wire byte 6
-			// for a fragment starting at offset 0). Bit 3 is ignition, not flame.
-			uint8_t *frame = (uint8_t *)buff;
-			if (!emsBoilerFrameValid(frame, len)) break;
-			const uint8_t *state = emsBoilerField(frame, len, 2, 1);
-			if (state) {
-			    emsPtr->status = *state;
-			    emsPtr->blower = *state & 0x04;
-			    emsPtr->pump = *state & 0x20;
-			    // E9 is the sole source of circPump; E5 does not overwrite it.
-			}
-			// Keep the existing counter offsets, but only on a complete fragment.
-			if (buff[3] != 0 || !emsBoilerField(frame, len, 13, 1)) break;
-			starts = (int)(256*256*buff[12] + 256*buff[13] + buff[14]);
-			if (starts == 0 || starts > 1000000) {
-			    // do nothing
-			} else {
-			    emsPtr->starts = starts;
-			}
-			opTime = (long int)(256 * 256 * (unsigned char)buff[15] + 256 * (unsigned char)buff[16] + (unsigned char)buff[17]);
-			if (opTime == 0 || opTime == 15361 || opTime > 600000 || opTime < 10) {
-			    // do nothing
-			} else {
-			    emsPtr->opTime = opTime;
-			    if (OpTime == 0) {
-				// set it for first time
-				OpTime = opTime;
-			    }
-			    else {
-				// check plausibility
-				if (opTime > OpTime + 100 || opTime + 100 < OpTime) {
-				    emsPtr->opTime = OpTime;
-				}
-				else /* if (opTime < OpTime - 100)*/ {
-				    OpTime = opTime;
-				}
-			    }
-			}
-			sprintf(message2,
-				" starts %ld, op.time %ld h %ld m, status byte %02x, burner %d, circ %d, pump %d, fan %d",
-				starts, opTime / 60, opTime % 60,
-				emsPtr->status, emsPtr->burner, emsPtr->circPump, emsPtr->pump, emsPtr->blower);
-			snprintf(message, MAXPATH - strlen(message2), " from MC110: UBAMonitorSlow, %s", message2);
-			if (Debug)
-			    LOGIT(message);
+		    case EMS_TYPE_UBAMonitorSlow:
+			decodeBoilerSlow((uint8_t *)buff, len);
 			break;
-		    }
 		    case EMS_TYPE_UBAMonitorWater: {
 			// UBA Monitor Hot Water (0xe9), independent fields may arrive in fragments.
 			uint8_t *frame = (uint8_t *)buff;
