@@ -1,0 +1,23 @@
+[Unit]
+Description=Store EMS shared-memory values in MySQL/MariaDB
+PartOf=ems.service
+After=emsDecode.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/local/bin
+ExecStart=/usr/local/bin/emsMysql -n -c /usr/local/etc/emsMysql.cfg
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=EMSMYSQL
+User=root
+Group=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=ems.service
